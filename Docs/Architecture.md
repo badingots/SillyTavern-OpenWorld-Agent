@@ -88,7 +88,7 @@ This is the property MessageSummarize gets by refusing to let the LLM manage agg
 
 ## 4. Data model
 
-Concrete shapes, versioned from day one (`v: 1`) with a migration chain in WREC's style.
+Concrete shapes, versioned from day one (`v: 1`) with a migration chain in WREC's style. The manifest `hooks.update` lifecycle function is the natural migration trigger — but with its 5-second timeout, it only *marks* migration pending; the actual chain runs lazily on first load of each ledger, per WREC's pattern.
 
 ### 4.1 Layer 1 — Observation, on `message.extra.openworld`
 
@@ -315,7 +315,7 @@ A deterministic parser runs **before** the LLM call, costs nothing, and produces
 **Three constraints that come with shipping this:**
 
 - **The hint grammar is a public contract** between two separately-distributed artifacts (the card and the extension). It ships versioned, the parser is lenient, and a malformed hint is *ignored*, never surfaced as an error — a broken tag must not disrupt the narrative.
-- **Hints must not reach the reader.** They appear in narrator prose, so the extension ships an ST regex script that strips them from *display only* — `message.mes` must retain them for parsing. Multihog does the equivalent with its `[RELATIONS]` blocks, stripped before memo merge.
+- **Hints must not reach the reader.** They appear in narrator prose, so they're stripped from *display only* — `message.mes` must retain them for parsing. ST provides a first-class hook for exactly this: `messageFormatter.addHook()` (stages `beforeRegex` / `afterRegex` / `afterMarkdown`), which beats shipping a regex script — no user-visible script to install, disable, or conflict with. Multihog does the equivalent for its `[RELATIONS]` blocks the hard way.
 - **The uncooperative path stays the default under test.** The failure mode is tuning the extraction prompt against hinted output until it quietly degrades on plain prose. Whatever eval corpus we build for M1 is uncooperative; hinted cards are the second corpus, never the first.
 
 **The virtuous cycle worth noting:** the roster (§12) already injects established names *into* the card. A cooperative card reads the roster, reuses those exact names, and tags them on the way out — so the more the world knows, the cheaper and more accurate extraction gets. That loop only closes for cooperative cards, which is a decent argument for offering the generator as an optional companion rather than folding hints into the core design.
@@ -426,7 +426,9 @@ Keeping the binding in `chat_metadata` earns one thing specifically: **branches 
 
 ### 7.2 The ledger lives per world, never in `chat_metadata`
 
-Stored in extension settings (or IndexedDB) under `worlds[worldId]`.
+Stored in **localforage** (`SillyTavern.libs.localforage` — ST bundles it), one record per world under `openworld_world_<worldId>`. Extension settings hold only a small index: `{ worlds: { [worldId]: { displayName, prefix } }, ...config }`.
+
+Not "settings or IndexedDB" — the ST extension guide is explicit: *don't store large datasets in `extensionSettings`; use localforage instead.* A ledger grows with the world (registry + full inbox history), which is exactly the shape that bloats the settings file every `saveSettingsDebounced()` writes. Both WREC and MessageSummarize already migrated their session state to localforage for this reason; we start there instead of migrating later.
 
 The tempting alternative is to keep the ledger in `chat_metadata` for the per-chat case, since it would then travel with an exported chat. **That portability is an illusion.** The lorebooks — the ledger's entire projection — already live outside the chat file. Exporting a chat has never carried its World Info along. A ledger in `chat_metadata` would export a registry full of `entryRef`s pointing at books the recipient doesn't have.
 
@@ -642,6 +644,8 @@ Two things go into the narrator's context:
 
    Which requires saying **how the books become active for a chat at all** — a gap §7.7's `off` mode forced into the open. The world's books are activated *per chat*, on `CHAT_CHANGED`, for bound chats whose mode isn't `off` (Multihog's `campaignBooks` auto-activate pattern); switching to `off` deactivates them, and unbound chats never see them. Books are never added to the user's global World Info selection — that would leak one world into every chat, shared-world fragmentation in reverse.
 
+   ST's manifest **lifecycle hooks** (`hooks: { disable, delete, update, ... }` — a capability none of the three researched extensions used) close the loop at the extension level: `disable` deactivates our books everywhere, so a disabled extension doesn't leave orphaned injections; `delete` additionally offers ledger export before teardown. Hooks run with a 5-second timeout, so heavy cleanup must be a deactivation flip, not a data migration.
+
 2. **A roster** — one `constant: true` entry in `{prefix}_World`, regenerated deterministically from the registry:
 
    > **Known to this world:** Bram Aldercott (innkeeper, Thornwick) · Sister Maelle (Ashvale) · The Gilded Anvil (tavern) · …
@@ -692,7 +696,7 @@ Runs: on `CHAT_CHANGED` (cheap — hash comparisons, no LLM), after any commit t
 
 ### 13.3 Ledger durability
 
-The ledger is the **one non-derivable layer**; a silently failed save loses human decisions. So: every ledger save is checked (MessageSummarize's localforage-failure toast is the precedent), and failure raises a persistent warning, not a transient toast — approving more proposals while saves are failing digs the hole deeper, so the inbox banner-warns until a save succeeds. The world export bundle (§7.2) doubles as backup; the settings UI nudges toward exporting after every N approvals (default 50).
+The ledger is the **one non-derivable layer**; a silently failed save loses human decisions. Ledger saves go through localforage (§7.2), whose `setItem` rejects on quota — so every save is awaited and checked (WREC's `saveMainSession` result-object pattern; MessageSummarize toasts the same failure), and failure raises a persistent warning, not a transient toast — approving more proposals while saves are failing digs the hole deeper, so the inbox banner-warns until a save succeeds. The world export bundle (§7.2) doubles as backup; the settings UI nudges toward exporting after every N approvals (default 50).
 
 ### 13.4 Dangling bindings
 
@@ -737,6 +741,8 @@ The rule: **no silent no-ops.** Every skip, hold, guard rejection, suppression, 
 **Live step stream** — Multihog's `broadcastStep` CustomEvents driving a terminal-style panel (thought / action / result / error per pipeline stage). This is the user-facing view of the journal; same events, rendered live.
 
 **The dump command** — `/ow-dump` writes a single JSON bundle: extension version + settings (secrets stripped), the bound world's ledger, per-message Layer 1 states for the current chat (entity names and error states — prose content elided by default, `full=true` to include it, since dumps get pasted into bug reports and chats are private), the decision journal, and the last reconcile report. This is the artifact you hand to a coding agent — or the agent reads itself — instead of describing symptoms from memory. `/ow-journal 50` prints the recent tail inline for quick checks.
+
+**Debug Menu registration** — ST's `registerFunctionTool` cousin for diagnostics, `registerDebugFunction()`, exposes maintenance actions in the native Debug Menu: run reconcile, dump journal, force candidacy, clear a message's error state. Costs a few lines and puts recovery tools where ST users already look for them.
 
 **The explain helper** — because candidacy and identity are deterministic, "why isn't Bram promoted yet?" has a computable answer. `/ow-why <name>` resolves the name through the §6 ladder and replays the §5 Stage 2 rules against current state, reporting which rule holds it back (*"evidence 1/2 — mentioned only in m_8fk2x"*, *"suppressed: rejected 3 mentions ago, cooldown 5"*). This is the single highest-leverage testing tool in the design: it converts every "it's not doing anything" report into a specific, checkable rule evaluation — and it costs almost nothing because the reducers are pure functions we can call with a flag.
 
@@ -806,6 +812,7 @@ Sub-decisions still open, none blocking:
 
 - **Publish the hint grammar early, implement the parser late.** The contract is what the card generator needs in order to be updated in parallel; the parser itself is a small, late milestone. Getting the grammar wrong after cards exist in the wild is the expensive mistake.
 - Whether the card generator ships as a separate tool, a bundled preset, or just documentation.
+- Whether cooperative cards carry a marker in their card data via ST's `writeExtensionField()` (V2-spec extension fields) — e.g. `extensions.openworld = { hints: "1" }` — so the extension can detect a cooperative card and its grammar version instead of inferring from prose.
 - Whether to attempt stable entity tags (the §6-collapsing stretch goal) or restrict hints to `kind` + aliases, which is the reliably obtainable part.
 
 ---
