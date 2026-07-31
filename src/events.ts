@@ -1,7 +1,8 @@
 import { syncBookActivation } from './activation.js';
+import { cancelBackfill, isBackfillActive } from './backfill.js';
 import { getBinding, getMode } from './binding.js';
 import { refreshAll, refreshMessage } from './display.js';
-import { extractMessage } from './extract.js';
+import { extractPack } from './extract.js';
 import type { Journal } from './journal.js';
 import { loadLedger } from './ledger.js';
 import { error as logError } from './logger.js';
@@ -27,14 +28,18 @@ let candidacyTimer: ReturnType<typeof setTimeout> | null = null;
 
 export function makeQueue(journal: Journal): ExtractionQueue {
     const queue = new ExtractionQueue(
-        async (index) => {
+        async (pack) => {
             const chat = st.chat();
-            if (!chat[index]) return; // deleted mid-flight (§13.5)
-            await extractMessage(chat, index, getSettings().extraction, cachedLedger, journal);
-            refreshMessage(index, chat[index]);
+            const alive = pack.filter((i) => !!chat[i]); // deleted mid-flight (§13.5)
+            if (!alive.length) return;
+            await extractPack(chat, alive, getSettings().extraction, cachedLedger, journal);
+            for (const i of alive) if (chat[i]) refreshMessage(i, chat[i]);
         },
         () => {
             refreshAll();
+            // §5 Backfill: collect observations only; candidacy runs once when
+            // the backfill controller declares the run finished.
+            if (isBackfillActive()) return;
             // §9: candidacy runs after each extraction batch — debounced so a
             // trickle of late results produces one run, not five.
             if (candidacyTimer) clearTimeout(candidacyTimer);
@@ -83,7 +88,9 @@ export async function runScan(journal: Journal, queue: ExtractionQueue, opts: Sc
 
     queue.parallel = settings.extraction.parallel;
     queue.delayMs = settings.extraction.timeDelayMs;
-    const added = queue.enqueue(work);
+    // Live path packs at 1 deliberately (§5): latency and blast radius beat a
+    // saving that's negligible at two messages a turn.
+    const added = queue.enqueue(work.map((i) => [i]));
     journal.record('enqueued', { added, queueSize: queue.size });
     return `extracting ${added} message(s)`;
 }
@@ -95,6 +102,7 @@ export function wireEvents(journal: Journal, queue: ExtractionQueue): void {
                 justOpened = true;
                 setTimeout(() => { justOpened = false; }, 1000);
                 queue.stop(); // in-flight results for the old chat drop safely (§13.5)
+                cancelBackfill(journal, 'chat_changed');
                 journal.record('chat_changed', { chat: st.currentChatId() });
                 await syncBookActivation(journal);
                 refreshAll();

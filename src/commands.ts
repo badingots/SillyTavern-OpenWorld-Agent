@@ -1,4 +1,5 @@
 import { syncBookActivation } from './activation.js';
+import { startBackfill } from './backfill.js';
 import { getBinding, getMode, setMode, ensureWorldForWrite } from './binding.js';
 import { writeEntry } from './books.js';
 import { runScan } from './events.js';
@@ -58,8 +59,18 @@ export function registerCommands(journal: Journal, queue: ExtractionQueue): void
     });
 
     st.registerCommand({
+        name: 'ow-backfill',
+        help: 'OpenWorld: extract the whole chat history (unbounded lookback, packed requests). Shows an estimate first; /ow-stop ends it early and keeps what’s done.',
+        callback: async () => {
+            const result = await startBackfill(journal, queue);
+            st.echoSystem(`Backfill: ${result}`);
+            return result;
+        },
+    });
+
+    st.registerCommand({
         name: 'ow-stop',
-        help: 'OpenWorld: stop queued extractions (in-flight calls finish).',
+        help: 'OpenWorld: stop queued extractions (in-flight calls finish; a running backfill ends with what it has).',
         callback: () => {
             const dropped = queue.stop();
             journal.record('queue_stopped', { dropped });

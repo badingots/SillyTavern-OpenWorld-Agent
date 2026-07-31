@@ -110,7 +110,8 @@
       review session
 - [x] M3 next: identity ladder (containment + trigram bands), merge proposals
 - [ ] Measure whether provider prefix caching makes request packing redundant on the live
-      path (defer to M1.5 — tuning, not blocking)
+      path (still open — live stays K=1 by design; §5's caveat, revisit only if
+      live cost ever matters)
 
 ## M3 — Identity ladder + merges (functionally complete, 2026-07-31)
 
@@ -144,6 +145,41 @@
 - [ ] Relation hints raising the band (§6) — not in v1
 - [ ] M4 next: roster + key-quality heuristic (Duke's "the dog" keys), or
       M1.5 backfill + packing — user's call
+
+## M1.5 — Backfill + request packing (functionally complete, 2026-07-31)
+
+- [x] Queue generalized: work unit is a PACK of indices (live path enqueues
+      singletons — K=1 stays deliberate per §5); per-index dedup across live
+      and backfill ("one queue, deduplicated"); `buildPacks` chunks by packSize
+      AND splits on index gaps > contextWindow so packs never drag unrelated
+      prose in
+- [x] Packed extraction (§5 axis B): rules addendum + `=== TARGET <id> ===`
+      user text with gap messages folded in as context; packed strict JSON
+      schema keyed by owMsgId; §5 safety rules in `attributeResults` — unknown
+      ids discarded, missing ids UNPROCESSED (scan re-picks), batch failure →
+      K=1 fallback per message; hashes captured at request time so mid-flight
+      edits self-heal as stale
+- [x] Backfill (§5): estimate popup ("N messages · K requests · ~Xk tokens")
+      → confirm → newest-first packs → candidacy suppressed during the run
+      (events onIdle checks the flag) → ONE candidacy at finish + summary echo;
+      /ow-stop = partial backfill (valid end state, P2 re-scan resumes free);
+      chat switch cancels the run
+- [x] Settings: `backfill { packSize: 5, parallel: 2, timeDelayMs: 0 }`
+      (additive — no version bump, deep-merge fills it in)
+- [x] /ow-backfill command; 86 tests green
+- [x] Live-verified (2026-07-31, Maggie 07-24 chat, 10 msgs, zero records):
+      estimate said 4 · 1 · ~3.5k; one packed request through ST→OpenRouter
+      with **native json_schema on the first try** (no fallback events); 4/4
+      attributed and recorded; candidacy ran once at finish → "The Bunny
+      Cruise" proposed (ev 2); world minted w_oklin81k prefix "Maggie3"
+      (prefix dedup vs Maggie/Maggie2 confirmed)
+- [ ] Live artifacts of the verify run (real data, harmless): world w_oklin81k
+      "Maggie"/Maggie3 bound to the 07-24@13h13 chat, 4 observation records,
+      1 pending proposal — keep or delete at leisure
+- [ ] Not yet exercised live: /ow-stop mid-backfill and multi-pack runs
+      (unit-covered; first long-chat backfill will exercise both)
+- [ ] Progress display is start/finish echoes only — a real progress bar is a
+      settings-drawer-era nicety
 
 Deferred by design: inbox UI wireframe (sketch during M2), i18n, README.
 

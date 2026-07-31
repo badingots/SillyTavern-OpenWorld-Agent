@@ -23,6 +23,11 @@ export function defaultSettings(): OwSettings {
             maxResponseTokens: 2048,
             contextWindow: 3,
         },
+        backfill: {
+            packSize: 5, // §5: 500 calls versus 100 is the whole point
+            parallel: 2,
+            timeDelayMs: 0,
+        },
         candidacy: {
             minEvidence: 2,
             centralAtOne: true,
@@ -60,6 +65,7 @@ export function migrateSettings(raw: Record<string, any> | undefined): OwSetting
         ...defaults,
         ...current,
         extraction: { ...defaults.extraction, ...(current.extraction ?? {}) },
+        backfill: { ...defaults.backfill, ...(current.backfill ?? {}) },
         candidacy: { ...defaults.candidacy, ...(current.candidacy ?? {}) },
     } as OwSettings;
 }

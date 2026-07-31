@@ -1,34 +1,41 @@
 /**
- * Extraction queue — MessageSummarize's SummaryQueue, reduced to what M1
- * needs: bounded worker pool, in-flight dedup, cooperative stop that drains
- * without hanging, optional inter-start delay.
+ * Extraction queue — MessageSummarize's SummaryQueue, generalized for M1.5:
+ * the work unit is a PACK of message indices (the live path enqueues
+ * singletons; backfill enqueues packs of ~5). Bounded worker pool, per-index
+ * in-flight dedup ("one queue, deduplicated" — §5 Backfill), cooperative stop
+ * that drains without hanging, optional inter-start delay.
  */
 export class ExtractionQueue {
-    #pending: number[] = [];
+    #pending: number[][] = [];
+    #queued = new Set<number>();
     #inFlight = new Set<number>();
-    #active = 0;
+    #activePacks = 0;
     #stopped = false;
-    #runner: (index: number) => Promise<unknown>;
+    #runner: (pack: number[]) => Promise<unknown>;
     #onIdle: (() => void) | null;
 
     parallel = 1;
     delayMs = 0;
 
-    constructor(runner: (index: number) => Promise<unknown>, onIdle: (() => void) | null = null) {
+    constructor(runner: (pack: number[]) => Promise<unknown>, onIdle: (() => void) | null = null) {
         this.#runner = runner;
         this.#onIdle = onIdle;
     }
 
-    get size(): number { return this.#pending.length + this.#active; }
-    get running(): boolean { return this.#active > 0; }
+    /** Messages still owed work (queued + in flight). */
+    get size(): number { return this.#queued.size + this.#inFlight.size; }
+    get running(): boolean { return this.#activePacks > 0; }
 
-    enqueue(indices: number[]): number {
+    /** Enqueue packs; indices already queued or in flight are dropped. Returns indices added. */
+    enqueue(packs: number[][]): number {
         this.#stopped = false;
         let added = 0;
-        for (const i of indices) {
-            if (this.#inFlight.has(i) || this.#pending.includes(i)) continue;
-            this.#pending.push(i);
-            added++;
+        for (const pack of packs) {
+            const fresh = pack.filter((i) => !this.#queued.has(i) && !this.#inFlight.has(i));
+            if (!fresh.length) continue;
+            for (const i of fresh) this.#queued.add(i);
+            this.#pending.push(fresh);
+            added += fresh.length;
         }
         void this.#pump();
         return added;
@@ -37,29 +44,53 @@ export class ExtractionQueue {
     /** Drain everything not yet started; in-flight calls finish naturally. */
     stop(): number {
         this.#stopped = true;
-        const dropped = this.#pending.length;
+        const dropped = this.#queued.size;
         this.#pending.length = 0;
+        this.#queued.clear();
         return dropped;
     }
 
     async #pump(): Promise<void> {
-        while (!this.#stopped && this.#active < Math.max(1, this.parallel) && this.#pending.length > 0) {
-            const index = this.#pending.shift()!;
-            this.#inFlight.add(index);
-            this.#active++;
-            void this.#run(index);
+        while (!this.#stopped && this.#activePacks < Math.max(1, this.parallel) && this.#pending.length > 0) {
+            const pack = this.#pending.shift()!;
+            for (const i of pack) {
+                this.#queued.delete(i);
+                this.#inFlight.add(i);
+            }
+            this.#activePacks++;
+            void this.#run(pack);
             if (this.delayMs > 0) await new Promise((r) => setTimeout(r, this.delayMs));
         }
     }
 
-    async #run(index: number): Promise<void> {
+    async #run(pack: number[]): Promise<void> {
         try {
-            await this.#runner(index);
+            await this.#runner(pack);
         } finally {
-            this.#inFlight.delete(index);
-            this.#active--;
+            for (const i of pack) this.#inFlight.delete(i);
+            this.#activePacks--;
             if (this.size === 0) this.#onIdle?.();
             else void this.#pump();
         }
     }
+}
+
+/**
+ * Chunk a chronological work-list into packs: at most `packSize` targets, and
+ * a new pack whenever the index gap exceeds `maxGap` — targets in one pack
+ * share interleaved context, and a wide gap would drag unrelated prose in.
+ */
+export function buildPacks(work: number[], packSize: number, maxGap: number): number[][] {
+    const packs: number[][] = [];
+    let current: number[] = [];
+    for (const index of work) {
+        const prev = current[current.length - 1];
+        if (current.length >= Math.max(1, packSize) || (prev !== undefined && index - prev > maxGap)) {
+            packs.push(current);
+            current = [];
+        }
+        current.push(index);
+    }
+    if (current.length) packs.push(current);
+    return packs;
 }

@@ -71,3 +71,46 @@ export function buildSystemPrompt(ledger: Ledger | null, playerNames: string[]):
 /** Fallback instruction when native structured output failed (§5 ladder step 2). */
 export const JSON_FALLBACK_INSTRUCTION = `Respond with ONLY a JSON object, no prose, no code fences, matching exactly:
 {"when": string|null, "entities": [{"kind": "character|location|item|faction|event", "name": string, "aliases": string[], "salience": "incidental|notable|central", "facts": string[], "relations": [{"to": string, "type": string}]}]}`;
+
+// ---------- Request packing (§5 batch axis B — M1.5) ----------
+
+export const PACKED_ADDENDUM = `PACKED REQUEST: this request contains SEVERAL target messages, each marked "=== TARGET <id> ===". Apply all rules to each target independently — extract each target's entities from that target message only; everything above a target (context and earlier targets) may resolve its names and pronouns. Return one results element per target carrying its exact id. Include EVERY target id exactly once, even when its entities list is empty.`;
+
+export function buildPackedSystemPrompt(ledger: Ledger | null, playerNames: string[]): string {
+    return [EXTRACTION_RULES, PACKED_ADDENDUM, playerBlock(playerNames), knownEntitiesBlock(ledger)]
+        .filter(Boolean)
+        .join('\n\n');
+}
+
+/**
+ * The packed user text: a shared CONTEXT window before the first target, then
+ * every message from first to last target in order — targets marked with their
+ * owMsgId, gap messages folded in as context lines. `ids` must align with
+ * `indices` (owMsgId per target).
+ */
+export function buildPackedUserText(chat: StMessage[], indices: number[], ids: string[], windowSize: number): string {
+    const first = indices[0]!;
+    const last = indices[indices.length - 1]!;
+    const targetAt = new Map<number, string>();
+    indices.forEach((idx, n) => targetAt.set(idx, ids[n]!));
+
+    const parts: string[] = [];
+    const from = Math.max(0, first - windowSize);
+    const lead = chat.slice(from, first);
+    if (lead.length) {
+        parts.push(`CONTEXT (for resolving names and pronouns only):\n${lead.map(formatMessage).join('\n\n')}`);
+    }
+    for (let i = first; i <= last; i++) {
+        const message = chat[i];
+        if (!message) continue;
+        const id = targetAt.get(i);
+        parts.push(id
+            ? `=== TARGET ${id} ===\n${formatMessage(message)}`
+            : `CONTEXT:\n${formatMessage(message)}`);
+    }
+    return parts.join('\n\n');
+}
+
+export const PACKED_JSON_FALLBACK_INSTRUCTION = `Respond with ONLY a JSON object, no prose, no code fences, matching exactly:
+{"results": [{"id": string, "when": string|null, "entities": [{"kind": "character|location|item|faction|event", "name": string, "aliases": string[], "salience": "incidental|notable|central", "facts": string[], "relations": [{"to": string, "type": string}]}]}]}
+One results element per TARGET, carrying that target's exact id.`;

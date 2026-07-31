@@ -158,6 +158,14 @@ export interface ExtractionSettings {
     contextWindow: number;
 }
 
+/** The backfill workload is the live path's opposite: cost-sensitive, latency-free (§5). */
+export interface BackfillSettings {
+    /** Messages per request (§5 axis B). Live extraction stays at 1 deliberately. */
+    packSize: number;
+    parallel: number;
+    timeDelayMs: number;
+}
+
 export interface CandidacySettings {
     /** Promote after N distinct messages of evidence. */
     minEvidence: number;
@@ -175,6 +183,7 @@ export interface OwSettings {
     enableInNewChats: ChatMode;
     worlds: Record<string, WorldIndexEntry>;
     extraction: ExtractionSettings;
+    backfill: BackfillSettings;
     candidacy: CandidacySettings;
 }
 
