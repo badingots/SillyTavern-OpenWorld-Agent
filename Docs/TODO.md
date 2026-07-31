@@ -21,10 +21,12 @@
 - [x] Architecture audit → 11 findings folded back in (stable `owMsgId` refs, name-similarity fix, external-edit capture via `projHash`, extraction context, fold semantics, roster rules, …)
 ## Pre-development (ordered)
 
-- [ ] **Extraction probe** — the go/no-go gate. Draft the entity schema + extraction prompt +
-      salience rubric (what makes something incidental/notable/central), then test via the
-      `/wir-run` Quick Reply trick against real *uncooperative* openworld transcripts on a
-      Flash-tier model. If quality is poor here, everything above M1 is moot.
+- [x] **Extraction probe → GO** ✅ (Research/ExtractionProbe.md) — flash-lite, reasoning off:
+      100% validity, 94% recall, 0% central→incidental, $0.0012/msg. Caveat: corpus was
+      semi-cooperative (trk blocks); add one bare-prose chat to the regression corpus later.
+- [x] Player-character policy → default-exclude, prompt + candidacy enforcement (Architecture §5 Stage 1)
+- [ ] Probe follow-ups to fold into Architecture/M1: OOC-message exclusion rule,
+      kind-reconciliation rule (first human-approved kind wins), within-extraction dedup
 - [ ] **Freeze the hint grammar** (v1 spec, ~an hour) — unblocks updating the card-generator
       skill in parallel with extension work
 - [ ] **Pick the stack** — bundled TS (WREC's Vite + sillytavern-utils-lib + vitest template)

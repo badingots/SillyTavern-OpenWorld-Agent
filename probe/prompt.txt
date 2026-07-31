@@ -13,6 +13,7 @@ RULES
    - central: named, and acts or is acted upon in a way that changes state (speaks with intent, makes a decision, is the subject of the scene), and plausibly recurs.
    - notable: named, or specifically described with distinguishing detail, but passive in this message; or an unnamed entity clearly built to recur.
    - incidental: generic, unnamed, scenery, or one-off props (purchased groceries, an unnamed guard, background weather). Use sparingly; when in doubt between omitting and incidental, omit.
-7. Events are only entities when they are discrete, referable happenings (a fire, a betrayal, a festival) — not routine actions.
-8. relations: only relationships the text establishes (owns, located_in, member_of, ally_of, enemy_of, family_of). Use the related entity's name as it appears.
-9. when: if the TARGET message states or clearly implies an in-world time ("that evening", "Day 12", "the next morning"), record it as written; otherwise null.
+7. The player character is NOT an entity. If a PLAYER line is provided naming the player character, never create an entity for them under any name, alias, or descriptor — resolve references to them (for pronouns and relations) and then omit the entity. Record facts involving the player as relations on the OTHER entity.
+8. Events are only entities when they are discrete, referable happenings (a fire, a betrayal, a festival) — not routine actions.
+9. relations: only relationships the text establishes (owns, located_in, member_of, ally_of, enemy_of, family_of). Use the related entity's name as it appears.
+10. when: if the TARGET message states or clearly implies an in-world time ("that evening", "Day 12", "the next morning"), record it as written; otherwise null.

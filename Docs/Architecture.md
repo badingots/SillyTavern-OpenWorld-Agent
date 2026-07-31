@@ -229,6 +229,13 @@ The second item does double duty: it's the same mechanism that makes extraction 
 
 Output written to `message.extra.openworld`. **No aggregate is touched.** This stage is idempotent and its cost is bounded by inclusion criteria. (The known-entity index makes extraction *reads* from Layer 2 — fine; the invariant is that it never *writes* there.)
 
+**The player character is not an entity** (default; config toggle to include). The probe showed why this needs saying: the extractor records the protagonist in nearly every message, correctly, absent instruction otherwise — burning tokens re-observing the one character whose facts the user already curates in their persona, and risking a lorebook entry that drifts from it. Multihog's safeguard is the model (its prompt forbids recording the player under any name or alias and mandates the literal `{{user}}` macro in entry text). Ours is enforced twice, per P5:
+
+- **Prompt:** the extraction prompt names the player (persona name + `{{user}}`) and instructs the extractor to resolve player-referring expressions and then *omit* the entity — the same treatment as pronouns.
+- **Code:** candidacy drops any entity whose resolved identity matches the player's persona name or aliases — a permanent, built-in `blacklisted` registry entry seeded from the persona. The prompt asks; the reducer enforces.
+
+Facts *about* the player stay where they belong: as `relations` on other entities ("owes Jo two months' rent" lives on the tenant, not on Jo).
+
 #### Two kinds of batching — they solve different problems
 
 Worth separating, because the word covers both and MessageSummarize only implements the first:

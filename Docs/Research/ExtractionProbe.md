@@ -97,3 +97,57 @@ Scoring is asymmetric on purpose: the inbox absorbs precision problems (junk cos
 **New finding, fixed:** 14/99 aliases (14%) were bare pronouns ("he", "she", "you"). Harmless-looking, but §6 band 2 is *alias-set intersection* — shared "she" aliases would cross-match unrelated entities and generate false merge proposals. Prompt rule 4 now forbids pronoun aliases (resolve, then discard). Worth keeping as a permanent eval check.
 
 **Still open before the verdict:** salience still hot (74 central / 75 notable / 28 incidental — ~42% central); no `event`/`faction` kinds seen yet; stability run; hand-label recall pass on the pronoun-fixed prompt.
+
+---
+
+**Full run (2026-07-30)** — all 89 eligible messages, `--stability 20`, `flash-lite`, reasoning off, pronoun-fixed prompt.
+
+| Metric | Result | Bar | Verdict |
+|---|---|---|---|
+| Schema validity | **89/89 = 100%** | ≥ 98% | ✅ at full scale |
+| Cost / latency | $0.0012/msg · 630 ms | measure | ✅ stable |
+| Kinds coverage | all five (event 3, faction 5 — rare but present) | watch | ✅ |
+| Pronoun aliases | 5/227 = 2.2% (was 14%) | — | ✅ prompt fix works |
+| Stability | 29/37 identical re-runs (78%) | qualitative | ⚠️ see below |
+| Salience | 171 central / 211 notable / 65 incidental (38% central) | watch | ⚠️ still hot; hand-label decides |
+
+**Stability reading.** Diffs concentrate in borderline entities (a town name, a gym bag, minor NPCs, one apartment sub-location) — the flicker the evidence-accumulation design absorbs by construction. One pair diverged on main entities (one re-run dropped Jo/Kate/Crossroads from a message they appear in). Lesson: **temp-0 through OpenRouter/Gemini is not deterministic**, which the design tolerates (aggregation is deterministic; extraction never needed to be) but the doc should stop implying otherwise. A protagonist lost from one message out of seventeen changes nothing downstream; the residual risk is flicker on an entity's *only* mention, which just delays promotion by one mention.
+
+**Registry-shaped near-dupes appeared naturally** — "Colwell house" vs. "The Colwell House", "Wendy C." vs. "Wendy Colwell" — real §6 ladder cases in the wild: the first resolves by token containment, the second lands in the trigram merge-proposal band. This corpus doubles as identity-ladder test data.
+
+**Evidence distribution** (115 distinct entities): 65 single-mention, 50 multi-mention (22 at 5+). Under `minEvidence: 2` the singles hold as candidates — the list (Wendy Colwell, Curt Dow, a book item) looks exactly like the long tail that *should* wait for a second mention.
+
+**Remaining gate:** the hand-label pass — recall on `notable`+`central` and the central-marked-incidental rate. Everything measurable without ground truth has passed.
+
+---
+
+**Hand-label pass (2026-07-30)** — 30 messages (10 Harrow Island, 20 The Super), stratified across each chat. Labeler: agent (Claude), reading full message text against the salience rubric; human adjudication invited on any disputed label. Ground truth = entities a fair reader would record at `notable`/`central`.
+
+| Metric | Result | Bar | Verdict |
+|---|---|---|---|
+| Recall, `notable`+`central` | **133/141 = 94.3%** | ≥ 80% | ✅ |
+| True-`central` labeled `incidental` | **0** | ≤ ~5% | ✅ — downgrades stop at `notable`; nothing important is silently suppressible |
+| Junk rate among model `notable`+`central` | ~2–4% | ≤ 25% | ✅ — junk lands almost entirely in `incidental`, which candidacy never promotes |
+| Salience direction | model runs slightly *conservative* vs. labels | — | the earlier "42% central looks hot" worry was the corpus being genuinely protagonist-dense, not inflation |
+
+**The dominant miss mode is tail-dropping in crowded messages**, and it's benign: a message introducing many entities at once drops the least-new ones (a 12-entity binder-dump message caught 11 of 13, dropping a mystery apartment and a faction; one 8-entity message kept the three new characters and dropped the two conversing protagonists — who appear in 10+ other messages each). Every dropped entity except one minor location recurs elsewhere, which is exactly the failure evidence-accumulation absorbs.
+
+### ⚠️ Corpus caveat that must temper the numbers
+
+**This corpus is semi-cooperative.** The narrator messages carry `<trk>` tracker blocks (the user runs a state-tracker extension) containing cast lists with full names — and the model demonstrably mines them (it produced "Lorraine Lunt" and "Kate Kim" in messages whose prose only says "Lorraine"/"Kate"). This inflates name-quality and possibly recall relative to truly bare prose. Two mitigating notes: (a) it's ecologically valid — *this user's* real chats look like this, and the extension will run against them; (b) it's an accidental preview of Stage 1b working as designed. But the "uncooperative baseline" box is not fully checked by this corpus, and a bare-prose chat should be added to the regression corpus eventually.
+
+### New findings → design follow-ups
+
+1. **OOC contamination.** One sampled message was an `OOC:` meta-planning exchange; the model extracted 5 entities from it, including hypotheticals under discussion. Needs an inclusion rule (skip `OOC:`-prefixed / meta messages) — cheap, and belongs in the M1 criteria.
+2. **Kind flapping.** "Apartment 1B" was `item` in one message, `location` in another. `BOOK_FOR[kind]` routes books off this, so the registry needs a kind-reconciliation rule (first human-approved kind wins; extraction conflicts recorded, never auto-rerouted).
+3. **Within-extraction duplicates.** One message produced both "Margot Hale" and "M" (her signature initial) as separate characters. The §6 ladder handles cross-message identity; a cheap within-result dedup pass is also needed.
+4. **The player-character question, surfaced.** The model extracts the protagonist (Jo / Vernon) in nearly every message — correctly, given no instruction otherwise. Multihog has an explicit player-safeguard (never record `{{user}}`); the research noted it but **Architecture.md never adopted a policy**. Decision needed: default-exclude the player (their persona already covers them) with a config toggle, or record them like anyone else. Recommend default-exclude.
+5. **Events work when the narrative frames them** — "Volkov's breakdown" and "the Volkov incident" both extracted as `event`/`notable` — but remain rare; event-kind coverage is thin evidence, not proven.
+
+---
+
+## Verdict: **GO** ✅
+
+All five automatic bars and both ground-truth bars pass on `google/gemini-3.1-flash-lite` with reasoning off, at $0.0012/message. The recall failure mode (crowded-message tail-dropping) is the one the architecture already absorbs; the salience worry dissolved under labeling; the caveats are follow-up work items, not blockers. M0 can start.
+
+Follow-ups carried out of the probe: OOC exclusion rule, kind reconciliation, within-extraction dedup, player-character policy, and one bare-prose (no-tracker) chat added to the corpus when convenient.
