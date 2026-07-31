@@ -23,6 +23,12 @@ export function defaultSettings(): OwSettings {
             maxResponseTokens: 2048,
             contextWindow: 3,
         },
+        candidacy: {
+            minEvidence: 2,
+            centralAtOne: true,
+            rejectCooldown: 5,
+            maxInbox: 25,
+        },
     };
 }
 
@@ -54,6 +60,7 @@ export function migrateSettings(raw: Record<string, any> | undefined): OwSetting
         ...defaults,
         ...current,
         extraction: { ...defaults.extraction, ...(current.extraction ?? {}) },
+        candidacy: { ...defaults.candidacy, ...(current.candidacy ?? {}) },
     } as OwSettings;
 }
 

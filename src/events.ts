@@ -6,6 +6,7 @@ import type { Journal } from './journal.js';
 import { loadLedger } from './ledger.js';
 import { error as logError } from './logger.js';
 import { clearRecord, isNewSwipe } from './msgdata.js';
+import { runCandidacyPipeline } from './pipeline.js';
 import { ExtractionQueue } from './queue.js';
 import { deriveWorkList } from './scan.js';
 import { getSettings } from './settings.js';
@@ -22,6 +23,8 @@ let justOpened = false;
 let justAborted = false;
 let cachedLedger: Ledger | null = null;
 
+let candidacyTimer: ReturnType<typeof setTimeout> | null = null;
+
 export function makeQueue(journal: Journal): ExtractionQueue {
     const queue = new ExtractionQueue(
         async (index) => {
@@ -30,7 +33,15 @@ export function makeQueue(journal: Journal): ExtractionQueue {
             await extractMessage(chat, index, getSettings().extraction, cachedLedger, journal);
             refreshMessage(index, chat[index]);
         },
-        () => refreshAll(),
+        () => {
+            refreshAll();
+            // §9: candidacy runs after each extraction batch — debounced so a
+            // trickle of late results produces one run, not five.
+            if (candidacyTimer) clearTimeout(candidacyTimer);
+            candidacyTimer = setTimeout(() => {
+                void runCandidacyPipeline(journal).catch((e) => logError('candidacy after batch failed', e));
+            }, 800);
+        },
     );
     return queue;
 }

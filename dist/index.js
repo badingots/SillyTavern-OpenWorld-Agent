@@ -237,6 +237,12 @@ function defaultSettings() {
       retryBudget: 3,
       maxResponseTokens: 2048,
       contextWindow: 3
+    },
+    candidacy: {
+      minEvidence: 2,
+      centralAtOne: true,
+      rejectCooldown: 5,
+      maxInbox: 25
     }
   };
 }
@@ -257,7 +263,8 @@ function migrateSettings(raw) {
   return {
     ...defaults,
     ...current,
-    extraction: { ...defaults.extraction, ...current.extraction ?? {} }
+    extraction: { ...defaults.extraction, ...current.extraction ?? {} },
+    candidacy: { ...defaults.candidacy, ...current.candidacy ?? {} }
   };
 }
 let cached$1 = null;
@@ -575,16 +582,16 @@ function refreshAll() {
   for (let i = 0; i < chat$1.length; i++) refreshMessage(i, chat$1[i]);
 }
 const PRONOUNS = /* @__PURE__ */ new Set(["he", "she", "they", "you", "it", "him", "her", "his", "hers", "them", "i", "me", "we", "us"]);
-const normalize$1 = (s) => s.toLowerCase().replace(/\s+/g, " ").trim();
+const normalize$2 = (s) => s.toLowerCase().replace(/\s+/g, " ").trim();
 function postprocessEntities(response, playerNames2) {
-  const playerSet = new Set(playerNames2.map(normalize$1).filter(Boolean));
+  const playerSet = new Set(playerNames2.map(normalize$2).filter(Boolean));
   const out = [];
   const byName = /* @__PURE__ */ new Map();
   for (const raw of response.entities) {
     const name = raw.name.trim();
     if (!name) continue;
-    if (playerSet.has(normalize$1(name))) continue;
-    const aliases = raw.aliases.map((a) => a.trim()).filter((a) => a && !PRONOUNS.has(normalize$1(a)) && normalize$1(a) !== normalize$1(name) && !playerSet.has(normalize$1(a))).slice(0, 8);
+    if (playerSet.has(normalize$2(name))) continue;
+    const aliases = raw.aliases.map((a) => a.trim()).filter((a) => a && !PRONOUNS.has(normalize$2(a)) && normalize$2(a) !== normalize$2(name) && !playerSet.has(normalize$2(a))).slice(0, 8);
     const entity = {
       kind: raw.kind,
       name,
@@ -593,11 +600,11 @@ function postprocessEntities(response, playerNames2) {
       facts: raw.facts.map((f) => f.trim()).filter(Boolean).slice(0, 12),
       relations: raw.relations.filter((r) => r.to.trim() && r.type.trim()).slice(0, 8)
     };
-    const key = normalize$1(name);
+    const key = normalize$2(name);
     let target = byName.get(key) ?? null;
     if (!target) {
       for (const existing of out) {
-        if (existing.aliases.some((a) => normalize$1(a) === key) || entity.aliases.some((a) => normalize$1(a) === normalize$1(existing.name))) {
+        if (existing.aliases.some((a) => normalize$2(a) === key) || entity.aliases.some((a) => normalize$2(a) === normalize$2(existing.name))) {
           target = existing;
           break;
         }
@@ -612,18 +619,18 @@ function postprocessEntities(response, playerNames2) {
   }
   return out;
 }
-const SALIENCE_RANK = { incidental: 0, notable: 1, central: 2 };
+const SALIENCE_RANK$1 = { incidental: 0, notable: 1, central: 2 };
 function mergeInto(target, extra) {
-  const seen = /* @__PURE__ */ new Set([normalize$1(target.name), ...target.aliases.map(normalize$1)]);
+  const seen = /* @__PURE__ */ new Set([normalize$2(target.name), ...target.aliases.map(normalize$2)]);
   for (const a of [extra.name, ...extra.aliases]) {
-    if (!seen.has(normalize$1(a))) {
+    if (!seen.has(normalize$2(a))) {
       target.aliases.push(a);
-      seen.add(normalize$1(a));
+      seen.add(normalize$2(a));
     }
   }
-  const facts = new Set(target.facts.map(normalize$1));
-  for (const f of extra.facts) if (!facts.has(normalize$1(f))) target.facts.push(f);
-  if (SALIENCE_RANK[extra.salience] > SALIENCE_RANK[target.salience]) target.salience = extra.salience;
+  const facts = new Set(target.facts.map(normalize$2));
+  for (const f of extra.facts) if (!facts.has(normalize$2(f))) target.facts.push(f);
+  if (SALIENCE_RANK$1[extra.salience] > SALIENCE_RANK$1[target.salience]) target.salience = extra.salience;
   target.relations.push(...extra.relations);
 }
 const EXTRACTION_RULES = `You are an entity extractor for a roleplay chat log. You will be given a TARGET message and a few CONTEXT messages that precede it.
@@ -818,7 +825,7 @@ function mergeDefs(...defs) {
   }
   return Object.defineProperties({}, mergedDescriptors);
 }
-function esc(str) {
+function esc$1(str) {
   return JSON.stringify(str);
 }
 function slugify(input) {
@@ -2218,7 +2225,7 @@ const $ZodObjectJIT = /* @__PURE__ */ $constructor("$ZodObjectJIT", (inst, def) 
     const doc = new Doc(["shape", "payload", "ctx"]);
     const normalized = _normalized.value;
     const parseStr = (key) => {
-      const k = esc(key);
+      const k = esc$1(key);
       return `shape[${k}]._zod.run({ value: input[${k}], issues: [] }, ctx)`;
     };
     doc.write(`const input = payload.value;`);
@@ -2230,7 +2237,7 @@ const $ZodObjectJIT = /* @__PURE__ */ $constructor("$ZodObjectJIT", (inst, def) 
     doc.write(`const newResult = {};`);
     for (const key of normalized.keys) {
       const id = ids[key];
-      const k = esc(key);
+      const k = esc$1(key);
       const schema = shape[key];
       const isOptionalIn = schema?._zod?.optin === "optional";
       const isOptionalOut = schema?._zod?.optout === "optional";
@@ -4688,6 +4695,489 @@ async function extractMessage(chat2, index, settings, ledger2, journal) {
   saveChatDebounced();
   return record;
 }
+function bigrams(text) {
+  const words = text.toLowerCase().replace(/\[[^\]]*\]/g, "").trim().split(/\s+/).filter(Boolean);
+  const out = /* @__PURE__ */ new Set();
+  for (let i = 0; i < words.length - 1; i++) out.add(`${words[i]} ${words[i + 1]}`);
+  return out;
+}
+function jaccardSimilarity(a, b) {
+  const setA = bigrams(a);
+  const setB = bigrams(b);
+  if (setA.size === 0 && setB.size === 0) return 0;
+  let intersection2 = 0;
+  for (const x of setA) if (setB.has(x)) intersection2++;
+  const union2 = setA.size + setB.size - intersection2;
+  return union2 === 0 ? 0 : intersection2 / union2;
+}
+function newFacts(candidates, existingLines, threshold = 0.6) {
+  return candidates.filter((fact) => {
+    const norm = fact.trim();
+    if (norm.length < 8) return false;
+    return !existingLines.some((line) => jaccardSimilarity(norm, line) >= threshold);
+  });
+}
+const normalize$1 = (s) => s.toLowerCase().replace(/\s+/g, " ").trim();
+function createEntity(ledger2, input) {
+  const entity = {
+    id: entityId(),
+    slug: slugify$1(input.canonical),
+    kind: input.kind,
+    canonical: input.canonical,
+    blurb: input.blurb ?? "",
+    aliases: dedupeAliases(input.canonical, input.aliases ?? []),
+    entryRef: null,
+    projHash: null,
+    state: "candidate",
+    mergedInto: null,
+    firstSeen: input.seen ?? null,
+    lastSeen: input.seen ?? null
+  };
+  ledger2.registry[entity.id] = entity;
+  return entity;
+}
+function findByName(ledger2, name) {
+  const needle = normalize$1(name);
+  if (!needle) return null;
+  for (const entity of Object.values(ledger2.registry)) {
+    if (entity.state === "merged") continue;
+    if (normalize$1(entity.canonical) === needle) return entity;
+    if (entity.aliases.some((a) => normalize$1(a) === needle)) return entity;
+  }
+  return null;
+}
+function addAlias(entity, alias) {
+  const cleaned = alias.trim();
+  if (!cleaned) return;
+  const norm = normalize$1(cleaned);
+  if (normalize$1(entity.canonical) === norm) return;
+  if (entity.aliases.some((a) => normalize$1(a) === norm)) return;
+  entity.aliases.push(cleaned);
+}
+function dedupeAliases(canonical, aliases) {
+  const out = [];
+  const seen = /* @__PURE__ */ new Set([normalize$1(canonical)]);
+  for (const a of aliases) {
+    const norm = normalize$1(a);
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+    out.push(a.trim());
+  }
+  return out;
+}
+function recordProjection(entity, kind, uid, content) {
+  entity.entryRef = { kind, uid };
+  entity.projHash = contentHash(content);
+  entity.state = "promoted";
+}
+const SALIENCE_RANK = { incidental: 0, notable: 1, central: 2 };
+const normalize = (s) => s.toLowerCase().replace(/\s+/g, " ").trim();
+function groupObservations(observations, fallbackAnchor) {
+  const groups = [];
+  const byKey = /* @__PURE__ */ new Map();
+  for (const obs of observations) {
+    for (const entity of obs.entities) {
+      const keys = [normalize(entity.name), ...entity.aliases.map(normalize)].filter(Boolean);
+      let group = keys.map((k) => byKey.get(k)).find(Boolean) ?? null;
+      if (!group) {
+        group = { names: /* @__PURE__ */ new Map(), aliases: /* @__PURE__ */ new Map(), kinds: /* @__PURE__ */ new Map(), salience: "incidental", facts: [], evidence: [], evidenceIds: /* @__PURE__ */ new Set() };
+        groups.push(group);
+      }
+      group.names.set(normalize(entity.name), entity.name);
+      for (const a of entity.aliases) group.aliases.set(normalize(a), a);
+      group.kinds.set(entity.kind, (group.kinds.get(entity.kind) ?? 0) + 1);
+      if (SALIENCE_RANK[entity.salience] > SALIENCE_RANK[group.salience]) group.salience = entity.salience;
+      const anchor = obs.when ? `[${obs.when}]` : `[${fallbackAnchor}]`;
+      for (const fact of entity.facts) group.facts.push({ text: fact, anchor });
+      if (!group.evidenceIds.has(obs.ref.owMsgId)) {
+        group.evidenceIds.add(obs.ref.owMsgId);
+        group.evidence.push(obs.ref);
+      }
+      for (const k of keys) byKey.set(k, group);
+    }
+  }
+  return groups;
+}
+const canonicalOf = (g) => {
+  return [...g.names.values()].sort((a, b) => b.length - a.length)[0] ?? "Unnamed";
+};
+const kindOf = (g) => {
+  let best = "character";
+  let n = -1;
+  for (const [kind, count] of g.kinds) if (count > n) {
+    best = kind;
+    n = count;
+  }
+  return best;
+};
+function runCandidacy(input) {
+  const { ledger: ledger2, settings, explainName } = input;
+  const tally = {};
+  const bump = (k) => {
+    tally[k] = (tally[k] ?? 0) + 1;
+  };
+  const explain = [];
+  const trace = (name, line) => {
+    if (explainName && normalize(name).includes(normalize(explainName))) explain.push(line);
+  };
+  const groups = groupObservations(input.observations, input.fallbackAnchor);
+  const drafts = [];
+  const newEntityIds = [];
+  for (const group of groups) {
+    const canonical = canonicalOf(group);
+    const allNames = [...group.names.values(), ...group.aliases.values()];
+    let entity = null;
+    for (const name of allNames) {
+      entity = findByName(ledger2, name);
+      if (entity) break;
+    }
+    if (entity) {
+      for (const name of allNames) addAlias(entity, name);
+      entity.lastSeen = group.evidence[group.evidence.length - 1] ?? entity.lastSeen;
+      if (!entity.firstSeen) entity.firstSeen = group.evidence[0] ?? null;
+    }
+    if (entity?.state === "blacklisted") {
+      bump("suppressed_blacklisted");
+      trace(canonical, `✗ suppressed: blacklisted ("never propose this") — clear it in the registry to resume`);
+      continue;
+    }
+    if (entity?.state === "merged") {
+      bump("suppressed_merged");
+      continue;
+    }
+    if (entity?.state === "rejected") {
+      entity.mentionsSinceRejected = (entity.mentionsSinceRejected ?? 0) + group.evidence.length;
+      if (entity.mentionsSinceRejected < settings.rejectCooldown) {
+        bump("suppressed_rejected");
+        trace(canonical, `✗ suppressed: rejected; ${entity.mentionsSinceRejected}/${settings.rejectCooldown} mentions toward cooldown`);
+        continue;
+      }
+      entity.state = "candidate";
+      entity.mentionsSinceRejected = 0;
+      trace(canonical, `↻ cooldown complete — candidate again`);
+    }
+    if (entity?.state === "promoted" && entity.entryRef) {
+      const lines = input.entryLines.get(entity.id) ?? [];
+      const pendingFacts = group.facts.map((f) => `${f.anchor} ${f.text}`);
+      const fresh = newFacts(pendingFacts, lines);
+      if (fresh.length === 0) {
+        bump("no_new_facts");
+        trace(canonical, `= promoted; no new facts beyond the entry`);
+        continue;
+      }
+      trace(canonical, `+ update proposal: ${fresh.length} new fact(s)`);
+      drafts.push({
+        priority: 100 + group.evidence.length,
+        proposal: makeProposal("update", entity.id, group, {
+          kind: entity.kind,
+          uid: entity.entryRef.uid,
+          label: entity.canonical,
+          keys: [entity.canonical, ...entity.aliases].slice(0, 6),
+          core: {},
+          chronicle: fresh
+        })
+      });
+      continue;
+    }
+    const salience = group.salience;
+    if (salience === "incidental") {
+      bump("suppressed_incidental");
+      trace(canonical, `✗ never promoted: incidental (${group.evidence.length} mention(s))`);
+      continue;
+    }
+    const evidenceCount = group.evidence.length;
+    const needed = salience === "central" && settings.centralAtOne ? 1 : settings.minEvidence;
+    if (evidenceCount < needed) {
+      bump("held_min_evidence");
+      trace(canonical, `… held: evidence ${evidenceCount}/${needed} (${salience})`);
+      continue;
+    }
+    let target = entity;
+    if (!target) {
+      const { createEntity: createEntity2 } = requireRegistry();
+      target = createEntity2(ledger2, {
+        kind: kindOf(group),
+        canonical,
+        blurb: blurbOf(group),
+        aliases: allNames.filter((n) => normalize(n) !== normalize(canonical)),
+        seen: group.evidence[0] ?? null
+      });
+      target.lastSeen = group.evidence[group.evidence.length - 1] ?? null;
+      newEntityIds.push(target.id);
+    }
+    trace(canonical, `✓ create proposal: ${salience}, evidence ${evidenceCount} (needed ${needed})`);
+    drafts.push({
+      priority: SALIENCE_RANK[salience] * 1e3 + evidenceCount,
+      proposal: makeProposal("create", target.id, group, {
+        kind: target.kind,
+        uid: null,
+        label: target.canonical,
+        keys: [target.canonical, ...target.aliases].slice(0, 6),
+        core: target.blurb ? { Role: target.blurb } : {},
+        chronicle: group.facts.map((f) => `${f.anchor} ${f.text}`)
+      })
+    });
+  }
+  drafts.sort((a, b) => b.priority - a.priority);
+  const kept = drafts.slice(0, settings.maxInbox);
+  if (drafts.length > kept.length) {
+    tally["held_max_inbox"] = drafts.length - kept.length;
+  }
+  const oldPending = ledger2.inbox.filter((p) => p.status === "pending");
+  const newPending = kept.map(({ proposal }) => {
+    const prior = oldPending.find((p) => p.entityId === proposal.entityId && p.kind === proposal.kind);
+    return prior ? { ...proposal, pid: prior.pid } : proposal;
+  });
+  const keptPids = new Set(newPending.map((p) => p.pid));
+  const withdrawnPids = oldPending.filter((p) => !keptPids.has(p.pid)).map((p) => p.pid);
+  return { pending: newPending, withdrawnPids, newEntityIds, tally, explain };
+}
+function makeProposal(kind, entityId2, group, payload) {
+  return {
+    pid: proposalId(),
+    kind,
+    entityId: entityId2,
+    status: "pending",
+    evidence: [...group.evidence],
+    trigger: group.evidence[group.evidence.length - 1] ?? null,
+    payload,
+    decidedAt: null,
+    decidedPayload: null
+  };
+}
+function blurbOf(group) {
+  const central = group.facts[0]?.text ?? "";
+  return central.length > 72 ? `${central.slice(0, 69)}…` : central;
+}
+function requireRegistry() {
+  return { createEntity };
+}
+function applyCandidacy(ledger2, result) {
+  const decided = ledger2.inbox.filter((p) => p.status !== "pending");
+  ledger2.inbox = [...decided, ...result.pending];
+}
+function foldEntity(ledger2, entityId2) {
+  const decided = ledger2.inbox.filter((p) => p.entityId === entityId2 && (p.status === "approved" || p.status === "auto-approved")).sort((a, b) => (a.decidedAt ?? 0) - (b.decidedAt ?? 0));
+  let base = null;
+  for (const proposal of decided) {
+    const payload = proposal.decidedPayload ?? proposal.payload;
+    switch (proposal.kind) {
+      case "create":
+        base = structuredClone(payload);
+        break;
+      case "update": {
+        if (!base) {
+          base = structuredClone(payload);
+          break;
+        }
+        const fresh = newFacts(payload.chronicle, base.chronicle);
+        base.chronicle.push(...fresh);
+        for (const [field, value] of Object.entries(payload.core)) base.core[field] = value;
+        if (payload.keys.length) {
+          const seen = new Set(base.keys.map((k) => k.toLowerCase()));
+          for (const key of payload.keys) {
+            if (!seen.has(key.toLowerCase()) && base.keys.length < 6) {
+              base.keys.push(key);
+              seen.add(key.toLowerCase());
+            }
+          }
+        }
+        break;
+      }
+      case "compact":
+        if (base) base.chronicle = [...payload.chronicle];
+        break;
+      case "external-edit":
+        base = structuredClone(payload);
+        break;
+    }
+  }
+  return base;
+}
+function pendingProposal(ledger2, pid) {
+  return ledger2.inbox.find((p) => p.pid === pid && p.status === "pending") ?? null;
+}
+async function approveProposal(ledger2, pid, journal) {
+  if (getMode() !== "on") return { ok: false, message: `blocked: mode is ${getMode()}` };
+  const proposal = pendingProposal(ledger2, pid);
+  if (!proposal) return { ok: false, message: "proposal not pending" };
+  const entity = ledger2.registry[proposal.entityId];
+  if (!entity) return { ok: false, message: "entity missing from registry" };
+  proposal.status = "approved";
+  proposal.decidedAt = Date.now();
+  const intent = await saveLedger(ledger2);
+  if (!intent.ok) {
+    proposal.status = "pending";
+    proposal.decidedAt = null;
+    journal.record("ledger_save_failed", { stage: "approve_intent", pid });
+    return { ok: false, message: "ledger save failed — nothing written (§13.3)" };
+  }
+  journal.record("proposal_approved", { pid, entityId: entity.id, kind: proposal.kind });
+  const folded = foldEntity(ledger2, entity.id);
+  if (!folded) return { ok: false, message: "fold produced nothing (no create approved yet?)" };
+  folded.uid = entity.entryRef?.uid ?? null;
+  const prefix = getSettings().worlds[ledger2.worldId]?.prefix;
+  if (!prefix) return { ok: false, message: "world missing from index" };
+  const outcome = await writeEntry(prefix, folded);
+  if (!outcome.ok || outcome.uid === null) {
+    journal.record("book_write_failed", { pid, book: outcome.book });
+    return { ok: false, message: `book write failed (${outcome.book}); intent recorded — reconcile will repair (§13.2)` };
+  }
+  entity.entryRef = { kind: folded.kind, uid: outcome.uid };
+  entity.projHash = outcome.contentHash;
+  entity.state = "promoted";
+  const final = await saveLedger(ledger2);
+  if (!final.ok) journal.record("ledger_save_failed", { stage: "approve_projection", pid });
+  journal.record("commit_applied", { pid, entityId: entity.id, book: outcome.book, uid: outcome.uid });
+  await syncBookActivation(journal);
+  return { ok: true, message: `${entity.canonical} → ${outcome.book}::${outcome.uid}` };
+}
+async function rejectProposal(ledger2, pid, journal) {
+  const proposal = pendingProposal(ledger2, pid);
+  if (!proposal) return { ok: false, message: "proposal not pending" };
+  proposal.status = "rejected";
+  proposal.decidedAt = Date.now();
+  const entity = ledger2.registry[proposal.entityId];
+  if (entity && proposal.kind === "create") {
+    entity.state = "rejected";
+    entity.mentionsSinceRejected = 0;
+  }
+  const save = await saveLedger(ledger2);
+  journal.record("proposal_rejected", { pid, entityId: proposal.entityId, saved: save.ok });
+  return { ok: save.ok, message: save.ok ? "rejected" : "rejected (ledger save failed!)" };
+}
+async function blacklistEntity(ledger2, pid, journal) {
+  const proposal = ledger2.inbox.find((p) => p.pid === pid);
+  const entity = proposal ? ledger2.registry[proposal.entityId] : null;
+  if (!proposal || !entity) return { ok: false, message: "not found" };
+  if (proposal.status === "pending") {
+    proposal.status = "rejected";
+    proposal.decidedAt = Date.now();
+  }
+  entity.state = "blacklisted";
+  const save = await saveLedger(ledger2);
+  journal.record("entity_blacklisted", { entityId: entity.id, canonical: entity.canonical, saved: save.ok });
+  return { ok: save.ok, message: `${entity.canonical}: never propose again` };
+}
+async function revertProposal(ledger2, pid, journal) {
+  const proposal = ledger2.inbox.find((p) => p.pid === pid && (p.status === "approved" || p.status === "auto-approved"));
+  if (!proposal) return { ok: false, message: "proposal is not approved" };
+  const entity = ledger2.registry[proposal.entityId];
+  if (!entity) return { ok: false, message: "entity missing" };
+  proposal.status = "rejected";
+  proposal.decidedAt = Date.now();
+  const intent = await saveLedger(ledger2);
+  if (!intent.ok) return { ok: false, message: "ledger save failed" };
+  journal.record("proposal_reverted", { pid, entityId: entity.id });
+  const prefix = getSettings().worlds[ledger2.worldId]?.prefix;
+  if (!prefix) return { ok: false, message: "world missing from index" };
+  const folded = foldEntity(ledger2, entity.id);
+  if (!folded) {
+    if (entity.entryRef) {
+      const book = bookNameFor(prefix, entity.entryRef.kind);
+      const data = await loadBook(book);
+      if (data?.entries && data.entries[String(entity.entryRef.uid)]) {
+        delete data.entries[String(entity.entryRef.uid)];
+        await saveBook(book, data);
+      }
+    }
+    entity.entryRef = null;
+    entity.projHash = null;
+    entity.state = "candidate";
+    await saveLedger(ledger2);
+    journal.record("entry_removed", { entityId: entity.id });
+    return { ok: true, message: `${entity.canonical}: entry removed, back to candidate` };
+  }
+  folded.uid = entity.entryRef?.uid ?? null;
+  const outcome = await writeEntry(prefix, folded);
+  if (outcome.ok && outcome.uid !== null) {
+    entity.entryRef = { kind: folded.kind, uid: outcome.uid };
+    entity.projHash = outcome.contentHash;
+    await saveLedger(ledger2);
+    journal.record("entry_refolded", { entityId: entity.id, uid: outcome.uid });
+    return { ok: true, message: `${entity.canonical}: re-folded without this proposal` };
+  }
+  return { ok: false, message: `re-fold write failed (${outcome.book})` };
+}
+async function loadEntryLines(ledger2) {
+  const prefix = getSettings().worlds[ledger2.worldId]?.prefix;
+  const out = /* @__PURE__ */ new Map();
+  if (!prefix) return out;
+  const cache = /* @__PURE__ */ new Map();
+  for (const entity of Object.values(ledger2.registry)) {
+    if (entity.state !== "promoted" || !entity.entryRef) continue;
+    const book = bookNameFor(prefix, entity.entryRef.kind);
+    if (!cache.has(book)) cache.set(book, await loadBook(book));
+    const content = cache.get(book)?.entries?.[String(entity.entryRef.uid)]?.content ?? "";
+    out.set(entity.id, content.split("\n").filter(Boolean));
+  }
+  return out;
+}
+function gatherObservations() {
+  const chatId = currentChatId() ?? "unknown";
+  const out = [];
+  const chat$1 = chat();
+  for (const message of chat$1) {
+    const record = getRecord(message);
+    if (!record?.entities?.length) continue;
+    out.push({
+      ref: { chat: chatId, owMsgId: record.owMsgId, swipe: message.swipe_id ?? 0 },
+      when: record.when,
+      entities: record.entities
+    });
+  }
+  return out;
+}
+async function runCandidacyPipeline(journal, opts = {}) {
+  const mode = getMode();
+  if (mode !== "on") {
+    journal.record("guard_blocked", { guard: "chat_mode", mode, stage: "candidacy" });
+    return `blocked: mode is ${mode}`;
+  }
+  const observations = gatherObservations();
+  if (observations.length === 0) {
+    journal.record("candidacy_held", { reason: "no_observations" });
+    return "no observations in this chat yet — run /ow-extract first";
+  }
+  let ledger2;
+  if (opts.explainName) {
+    const binding = getBinding();
+    ledger2 = binding?.worldId ? await loadLedger(binding.worldId) : null;
+    if (!ledger2) return "no world bound yet — approve something first (or run /ow-candidacy)";
+    ledger2 = structuredClone(ledger2);
+  } else {
+    ledger2 = await ensureWorldForWrite(loadLedger);
+    if (!ledger2) {
+      journal.record("candidacy_held", { reason: "no_ledger" });
+      return "⚠ could not resolve or mint a world (see /ow-status)";
+    }
+  }
+  const entryLines = await loadEntryLines(ledger2);
+  const result = runCandidacy({
+    observations,
+    ledger: ledger2,
+    entryLines,
+    settings: getSettings().candidacy,
+    fallbackAnchor: (/* @__PURE__ */ new Date()).toISOString().slice(0, 10),
+    explainName: opts.explainName
+  });
+  if (opts.explainName) {
+    return result.explain.length ? result.explain.join("\n") : `no observations matched "${opts.explainName}" — check /ow-journal and the badges`;
+  }
+  applyCandidacy(ledger2, result);
+  const save = await saveLedger(ledger2);
+  journal.record("candidacy", {
+    observations: observations.length,
+    pending: result.pending.length,
+    withdrawn: result.withdrawnPids.length,
+    newEntities: result.newEntityIds.length,
+    tally: result.tally,
+    saved: save.ok,
+    manual: !!opts.manual
+  });
+  if (!save.ok) return "⚠ candidacy ran but the ledger save failed (§13.3)";
+  return `${result.pending.length} pending proposal(s) (${result.newEntityIds.length} new entities, ${result.withdrawnPids.length} withdrawn)`;
+}
 class ExtractionQueue {
   #pending = [];
   #inFlight = /* @__PURE__ */ new Set();
@@ -4808,6 +5298,7 @@ function deriveWorkList(chat2, settings, now) {
 let justOpened = false;
 let justAborted = false;
 let cachedLedger = null;
+let candidacyTimer = null;
 function makeQueue(journal) {
   const queue = new ExtractionQueue(
     async (index) => {
@@ -4816,7 +5307,13 @@ function makeQueue(journal) {
       await extractMessage(chat$1, index, getSettings().extraction, cachedLedger, journal);
       refreshMessage(index, chat$1[index]);
     },
-    () => refreshAll()
+    () => {
+      refreshAll();
+      if (candidacyTimer) clearTimeout(candidacyTimer);
+      candidacyTimer = setTimeout(() => {
+        void runCandidacyPipeline(journal).catch((e) => error("candidacy after batch failed", e));
+      }, 800);
+    }
   );
   return queue;
 }
@@ -4913,50 +5410,62 @@ async function guardedScan(trigger, journal, queue) {
     error(`scan (${trigger}) failed`, e);
   }
 }
-const normalize = (s) => s.toLowerCase().replace(/\s+/g, " ").trim();
-function createEntity(ledger2, input) {
-  const entity = {
-    id: entityId(),
-    slug: slugify$1(input.canonical),
-    kind: input.kind,
-    canonical: input.canonical,
-    blurb: input.blurb ?? "",
-    aliases: dedupeAliases(input.canonical, input.aliases ?? []),
-    entryRef: null,
-    projHash: null,
-    state: "candidate",
-    mergedInto: null,
-    firstSeen: input.seen ?? null,
-    lastSeen: input.seen ?? null
-  };
-  ledger2.registry[entity.id] = entity;
-  return entity;
+const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+function proposalCard(ledger2, p, zone) {
+  const entity = ledger2.registry[p.entityId];
+  const name = entity?.canonical ?? p.payload.label;
+  const chronicle = p.payload.chronicle.slice(0, 2).map((l) => `<div style="opacity:.75">· ${esc(l)}</div>`).join("");
+  const more = p.payload.chronicle.length > 2 ? `<div style="opacity:.5">… +${p.payload.chronicle.length - 2} more</div>` : "";
+  const buttons = zone === "pending" ? `<button class="menu_button" data-ow="approve" data-pid="${p.pid}">✓ Approve</button>
+           <button class="menu_button" data-ow="reject" data-pid="${p.pid}">✗ Reject</button>
+           <button class="menu_button" data-ow="blacklist" data-pid="${p.pid}" title="Never propose this entity again">🚫 Never</button>` : p.status === "approved" || p.status === "auto-approved" ? `<button class="menu_button" data-ow="revert" data-pid="${p.pid}">↩ Revert</button>` : "";
+  const statusTag = zone === "recent" ? ` <small style="opacity:.6">[${p.status}]</small>` : "";
+  return `<div style="border:1px solid var(--SmartThemeBorderColor,#444); border-radius:6px; padding:8px 10px; margin:6px 0">
+        <div><b>${esc(name)}</b> <small>[${p.payload.kind}] ${p.kind}${statusTag} · evidence: ${p.evidence.length} msg(s)</small></div>
+        <div style="font-size:.85em; margin:4px 0">keys: ${esc(p.payload.keys.join(", "))}</div>
+        ${Object.entries(p.payload.core).map(([k, v]) => `<div style="font-size:.85em">${esc(k)}: ${esc(v)}</div>`).join("")}
+        <div style="font-size:.85em; margin:4px 0">${chronicle}${more}</div>
+        <div style="display:flex; gap:6px; margin-top:6px">${buttons}</div>
+    </div>`;
 }
-function findByName(ledger2, name) {
-  const needle = normalize(name);
-  if (!needle) return null;
-  for (const entity of Object.values(ledger2.registry)) {
-    if (entity.state === "merged") continue;
-    if (normalize(entity.canonical) === needle) return entity;
-    if (entity.aliases.some((a) => normalize(a) === needle)) return entity;
-  }
-  return null;
+function render(ledger2) {
+  const pending = ledger2.inbox.filter((p) => p.status === "pending");
+  const recent = ledger2.inbox.filter((p) => p.status !== "pending").sort((a, b) => (b.decidedAt ?? 0) - (a.decidedAt ?? 0)).slice(0, 10);
+  return `<div style="text-align:left; max-height:70vh; overflow-y:auto">
+        <h3>OpenWorld Inbox — ${esc(ledger2.displayName)}</h3>
+        <h4>Needs decision (${pending.length})</h4>
+        ${pending.map((p) => proposalCard(ledger2, p, "pending")).join("") || '<p style="opacity:.6">Nothing pending. Chat a while, or /ow-extract then /ow-candidacy.</p>'}
+        <h4>Recently decided</h4>
+        ${recent.map((p) => proposalCard(ledger2, p, "recent")).join("") || '<p style="opacity:.6">No history yet.</p>'}
+    </div>`;
 }
-function dedupeAliases(canonical, aliases) {
-  const out = [];
-  const seen = /* @__PURE__ */ new Set([normalize(canonical)]);
-  for (const a of aliases) {
-    const norm = normalize(a);
-    if (!norm || seen.has(norm)) continue;
-    seen.add(norm);
-    out.push(a.trim());
-  }
-  return out;
-}
-function recordProjection(entity, kind, uid, content) {
-  entity.entryRef = { kind, uid };
-  entity.projHash = contentHash(content);
-  entity.state = "promoted";
+async function openInbox(journal) {
+  const binding = getBinding();
+  const ledger2 = binding?.worldId ? await loadLedger(binding.worldId) : null;
+  if (!ledger2) return "No world bound to this chat yet — nothing to review.";
+  const container = document.createElement("div");
+  container.innerHTML = render(ledger2);
+  container.addEventListener("click", (ev) => {
+    const btn = ev.target.closest("[data-ow]");
+    if (!btn) return;
+    ev.preventDefault();
+    const pid = btn.dataset.pid;
+    const action = btn.dataset.ow;
+    btn.setAttribute("disabled", "true");
+    void (async () => {
+      const fresh = binding?.worldId ? await loadLedger(binding.worldId) : null;
+      if (!fresh) return;
+      const op = action === "approve" ? approveProposal : action === "reject" ? rejectProposal : action === "blacklist" ? blacklistEntity : revertProposal;
+      const result = await op(fresh, pid, journal);
+      toast(result.ok ? "success" : "error", result.message);
+      const reloaded = binding?.worldId ? await loadLedger(binding.worldId) : null;
+      if (reloaded) container.innerHTML = render(reloaded);
+    })();
+  });
+  const c = ctx();
+  void c.callGenericPopup(container, c.POPUP_TYPE?.TEXT ?? 1, "", { wide: true, large: true, allowVerticalScrolling: true, okButton: "Close" });
+  journal.record("inbox_opened", { pending: ledger2.inbox.filter((p) => p.status === "pending").length });
+  return "inbox opened";
 }
 const MODES = ["on", "read-only", "off"];
 const KINDS = ["character", "location", "item", "faction", "event"];
@@ -5007,6 +5516,34 @@ ${lines.join("\n")}` : "No connection profiles exist — create one in Connectio
       journal.record("queue_stopped", { dropped });
       toast("info", `Dropped ${dropped} queued extraction(s).`);
       return String(dropped);
+    }
+  });
+  registerCommand({
+    name: "ow-inbox",
+    help: "OpenWorld: open the proposal inbox for this chat’s world.",
+    callback: async () => await openInbox(journal)
+  });
+  registerCommand({
+    name: "ow-candidacy",
+    help: "OpenWorld: run the candidacy reducer now (observations → proposals).",
+    callback: async () => {
+      const result = await runCandidacyPipeline(journal, { manual: true });
+      echoSystem(`Candidacy: ${result}`);
+      return result;
+    }
+  });
+  registerCommand({
+    name: "ow-why",
+    help: "OpenWorld: explain why an entity is or is not being proposed — replays the candidacy rules with a trace (§13.7).",
+    unnamedDescription: "entity name (or part of one)",
+    unnamedRequired: true,
+    callback: async (_named, text) => {
+      const name = text.trim();
+      if (!name) return "name required";
+      const result = await runCandidacyPipeline(journal, { explainName: name });
+      echoSystem(`Why "${name}":
+${result}`);
+      return result;
     }
   });
   registerCommand({

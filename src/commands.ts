@@ -3,6 +3,8 @@ import { getBinding, getMode, setMode, ensureWorldForWrite } from './binding.js'
 import { writeEntry } from './books.js';
 import { runScan } from './events.js';
 import { proposalId } from './ids.js';
+import { openInbox } from './inbox-ui.js';
+import { runCandidacyPipeline } from './pipeline.js';
 import type { Journal } from './journal.js';
 import { loadLedger, saveLedger } from './ledger.js';
 import type { ExtractionQueue } from './queue.js';
@@ -63,6 +65,36 @@ export function registerCommands(journal: Journal, queue: ExtractionQueue): void
             journal.record('queue_stopped', { dropped });
             st.toast('info', `Dropped ${dropped} queued extraction(s).`);
             return String(dropped);
+        },
+    });
+
+    st.registerCommand({
+        name: 'ow-inbox',
+        help: 'OpenWorld: open the proposal inbox for this chat’s world.',
+        callback: async () => await openInbox(journal),
+    });
+
+    st.registerCommand({
+        name: 'ow-candidacy',
+        help: 'OpenWorld: run the candidacy reducer now (observations → proposals).',
+        callback: async () => {
+            const result = await runCandidacyPipeline(journal, { manual: true });
+            st.echoSystem(`Candidacy: ${result}`);
+            return result;
+        },
+    });
+
+    st.registerCommand({
+        name: 'ow-why',
+        help: 'OpenWorld: explain why an entity is or is not being proposed — replays the candidacy rules with a trace (§13.7).',
+        unnamedDescription: 'entity name (or part of one)',
+        unnamedRequired: true,
+        callback: async (_named, text) => {
+            const name = text.trim();
+            if (!name) return 'name required';
+            const result = await runCandidacyPipeline(journal, { explainName: name });
+            st.echoSystem(`Why "${name}":\n${result}`);
+            return result;
         },
     });
 

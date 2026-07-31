@@ -32,6 +32,8 @@ export interface RegistryEntity {
     mergedInto: string | null;
     firstSeen: MsgRef | null;
     lastSeen: MsgRef | null;
+    /** Mentions observed since rejection — drives the reject cooldown (§5 Stage 2). */
+    mentionsSinceRejected?: number;
 }
 
 export type ProposalKind = 'create' | 'update' | 'merge' | 'compact' | 'external-edit';
@@ -152,12 +154,24 @@ export interface ExtractionSettings {
     contextWindow: number;
 }
 
+export interface CandidacySettings {
+    /** Promote after N distinct messages of evidence. */
+    minEvidence: number;
+    /** …unless the extractor marked it central (§5 Stage 2). */
+    centralAtOne: boolean;
+    /** Rejected entities may re-propose after this many further mentions. */
+    rejectCooldown: number;
+    /** Cap on open pending proposals. */
+    maxInbox: number;
+}
+
 export interface OwSettings {
     v: number;
     debugMode: boolean;
     enableInNewChats: ChatMode;
     worlds: Record<string, WorldIndexEntry>;
     extraction: ExtractionSettings;
+    candidacy: CandidacySettings;
 }
 
 /** Minimal shape of an ST chat message that Layer 1 touches. */

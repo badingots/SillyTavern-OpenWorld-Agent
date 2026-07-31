@@ -78,7 +78,37 @@
       hard-reload (or bump manifest version) before judging behavior
 - [ ] Extraction records now live in the Harrow chat's message extras (real data,
       harmless; delete via /ow-dump inspection or leave as M2 test input)
-- [ ] M2 next: candidacy reducer + inbox; /ow-why alongside the reducer
+- [x] M2 next: candidacy reducer + inbox; /ow-why alongside the reducer
+
+## M2 — Candidacy + Inbox (functionally complete, 2026-07-31)
+
+- [x] Candidacy reducer (pure, §5 Stage 2): within-chat grouping by name/alias
+      overlap, all rules (minEvidence, central-at-1, never-incidental, reject
+      cooldown w/ mention counter, blacklist, maxInbox priority cap), update
+      detection via bigram-Jaccard vs entry content
+- [x] Pending proposals are DERIVED — rebuilt each run from live observations;
+      §10 withdrawal falls out free; decided proposals immutable; pids stable
+- [x] Fold (§5 Stage 4): decided proposals in decision order, decidedPayload
+      wins, chronicle dedup, compact-replaces, tested incl. revert-changes-fold
+- [x] Inbox ops with §13.2 ledger-first ordering: approve/reject/blacklist +
+      per-item revert (P8) incl. entry removal when nothing approved remains
+- [x] Inbox UI: popup, two zones (needs decision / recently decided), evidence
+      counts, chronicle previews with in-world anchors
+- [x] /ow-inbox /ow-candidacy /ow-why (explain runs on a clone — side-effect-free)
+- [x] Candidacy auto-runs after each extraction batch (debounced)
+- [x] Live end-to-end on Harrow Island: 15 obs → 7 proposals (cast exactly right,
+      evidence counts mirror the story), world auto-minted on first write,
+      Merle Foss approved → HarrowIsland_Characters::0 with [CORE]+anchored
+      chronicle, book auto-activated
+- [ ] Key-quality heuristic needed: Duke's keys included "the dog"/"old Lab" —
+      generic descriptor triggers will over-fire (M4-ish, with roster work)
+- [ ] Chronicle facts sometimes present-tense despite prompt rule 5 — minor
+      extraction drift, revisit with prompt tuning
+- [ ] Edit-before-approve (decidedPayload path exists and is folded/tested;
+      UI affordance not built)
+- [ ] 6 pending Harrow proposals left in the inbox — the user's first real
+      review session
+- [ ] M3 next: identity ladder (containment + trigram bands), merge proposals
 - [ ] Measure whether provider prefix caching makes request packing redundant on the live
       path (defer to M1.5 — tuning, not blocking)
 
