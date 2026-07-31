@@ -16,20 +16,26 @@ const esc = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;'
 
 function proposalCard(ledger: Ledger, p: Proposal, zone: 'pending' | 'recent'): string {
     const entity = ledger.registry[p.entityId];
-    const name = entity?.canonical ?? p.payload.label;
+    const isMerge = p.kind === 'merge';
+    // Merge labels already read "Loser → Survivor" — that IS the headline.
+    const name = isMerge ? p.payload.label : (entity?.canonical ?? p.payload.label);
     const chronicle = p.payload.chronicle.slice(0, 2).map((l) => `<div style="opacity:.75">· ${esc(l)}</div>`).join('');
     const more = p.payload.chronicle.length > 2 ? `<div style="opacity:.5">… +${p.payload.chronicle.length - 2} more</div>` : '';
     const buttons = zone === 'pending'
-        ? `<button class="menu_button" data-ow="approve" data-pid="${p.pid}">✓ Approve</button>
-           <button class="menu_button" data-ow="reject" data-pid="${p.pid}">✗ Reject</button>
-           <button class="menu_button" data-ow="blacklist" data-pid="${p.pid}" title="Never propose this entity again">🚫 Never</button>`
-        : (p.status === 'approved' || p.status === 'auto-approved')
+        ? isMerge
+            ? `<button class="menu_button" data-ow="approve" data-pid="${p.pid}">⇥ Merge</button>
+               <button class="menu_button" data-ow="reject" data-pid="${p.pid}" title="These are different entities — never ask again">✗ Keep separate</button>`
+            : `<button class="menu_button" data-ow="approve" data-pid="${p.pid}">✓ Approve</button>
+               <button class="menu_button" data-ow="reject" data-pid="${p.pid}">✗ Reject</button>
+               <button class="menu_button" data-ow="blacklist" data-pid="${p.pid}" title="Never propose this entity again">🚫 Never</button>`
+        : (p.status === 'approved' || p.status === 'auto-approved') && !isMerge
             ? `<button class="menu_button" data-ow="revert" data-pid="${p.pid}">↩ Revert</button>`
             : '';
     const statusTag = zone === 'recent' ? ` <small style="opacity:.6">[${p.status}]</small>` : '';
+    const keysLine = p.payload.keys.length ? `<div style="font-size:.85em; margin:4px 0">keys: ${esc(p.payload.keys.join(', '))}</div>` : '';
     return `<div style="border:1px solid var(--SmartThemeBorderColor,#444); border-radius:6px; padding:8px 10px; margin:6px 0">
         <div><b>${esc(name)}</b> <small>[${p.payload.kind}] ${p.kind}${statusTag} · evidence: ${p.evidence.length} msg(s)</small></div>
-        <div style="font-size:.85em; margin:4px 0">keys: ${esc(p.payload.keys.join(', '))}</div>
+        ${keysLine}
         ${Object.entries(p.payload.core).map(([k, v]) => `<div style="font-size:.85em">${esc(k)}: ${esc(v)}</div>`).join('')}
         <div style="font-size:.85em; margin:4px 0">${chronicle}${more}</div>
         <div style="display:flex; gap:6px; margin-top:6px">${buttons}</div>

@@ -31,7 +31,7 @@ export function createEntity(ledger: Ledger, input: CreateEntityInput): Registry
     return entity;
 }
 
-/** M0 identity: exact canonical/alias match only. The §6 ladder arrives in M3. */
+/** Exact canonical/alias match (§6 bands 1–2). Full ladder: identity.resolveEntity. */
 export function findByName(ledger: Ledger, name: string): RegistryEntity | null {
     const needle = normalize(name);
     if (!needle) return null;
@@ -62,6 +62,38 @@ function dedupeAliases(canonical: string, aliases: string[]): string[] {
         out.push(a.trim());
     }
     return out;
+}
+
+/**
+ * Pure ledger half of a merge (§6): the loser's identity folds into the
+ * survivor. Aliases transfer, the loser's DECIDED content proposals re-point
+ * so the survivor's fold absorbs them, its pending proposals are superseded,
+ * and the loser becomes a tombstone (state 'merged') that resolution skips
+ * but exact lookups could follow via mergedInto. Book work stays in inboxops.
+ */
+export function mergeEntities(ledger: Ledger, loserId: string, survivorId: string, now: number): { repointed: number } {
+    const loser = ledger.registry[loserId]!;
+    const survivor = ledger.registry[survivorId]!;
+    addAlias(survivor, loser.canonical);
+    for (const alias of loser.aliases) addAlias(survivor, alias);
+    let repointed = 0;
+    for (const proposal of ledger.inbox) {
+        if (proposal.entityId !== loserId || proposal.kind === 'merge') continue;
+        if (proposal.status === 'approved' || proposal.status === 'auto-approved') {
+            proposal.entityId = survivorId;
+            repointed++;
+        } else if (proposal.status === 'pending') {
+            proposal.status = 'superseded';
+            proposal.decidedAt = now;
+        }
+    }
+    loser.state = 'merged';
+    loser.mergedInto = survivorId;
+    loser.entryRef = null;
+    loser.projHash = null;
+    if (!survivor.firstSeen) survivor.firstSeen = loser.firstSeen;
+    if (!survivor.lastSeen) survivor.lastSeen = loser.lastSeen;
+    return { repointed };
 }
 
 /** Record the projection hash after a book write (§5 Stage 4 / §13.2). */

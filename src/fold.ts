@@ -46,7 +46,9 @@ export function foldEntity(ledger: Ledger, entityId: string): ProposalPayload | 
                 base = structuredClone(payload);
                 break;
             case 'merge':
-                break; // M3
+                // Structural, not content: apply re-points the loser's decided
+                // proposals at the survivor, so the fold absorbs them by itself.
+                break;
         }
     }
     return base;

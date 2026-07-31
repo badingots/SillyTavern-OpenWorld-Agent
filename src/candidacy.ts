@@ -1,6 +1,7 @@
 import { proposalId } from './ids.js';
+import { AMBIGUOUS_AT, digitTwins, resolveEntity, tokenContainment, trigramJaccard } from './identity.js';
 import { newFacts } from './jaccard.js';
-import { addAlias, findByName } from './registry.js';
+import { addAlias } from './registry.js';
 import type {
     CandidacySettings, EntityKind, ExtractedEntity, Ledger, MsgRef,
     Proposal, ProposalPayload, RegistryEntity, Salience,
@@ -89,6 +90,59 @@ export function groupObservations(observations: ObservationInput[], fallbackAnch
     return groups;
 }
 
+function mergeGroupInto(target: Group, source: Group): void {
+    for (const [k, v] of source.names) target.names.set(k, v);
+    for (const [k, v] of source.aliases) target.aliases.set(k, v);
+    for (const [k, n] of source.kinds) target.kinds.set(k, (target.kinds.get(k) ?? 0) + n);
+    if (SALIENCE_RANK[source.salience] > SALIENCE_RANK[target.salience]) target.salience = source.salience;
+    target.facts.push(...source.facts);
+    for (const ref of source.evidence) {
+        if (!target.evidenceIds.has(ref.owMsgId)) {
+            target.evidenceIds.add(ref.owMsgId);
+            target.evidence.push(ref);
+        }
+    }
+}
+
+interface ResolvedGroup {
+    group: Group;
+    entity: RegistryEntity | null;
+    band: number;
+    score: number;
+}
+
+const groupNames = (g: Group): string[] => [...g.names.values(), ...g.aliases.values()];
+
+/**
+ * Resolution pass (§6): run the ladder per mention-stream, then coalesce
+ * streams that land on the same entity — "Lorraine Lunt" and a later bare
+ * "Lorraine" are one evidence pool, not two half-streams that each sit below
+ * the promotion threshold. Unresolved streams coalesce with each other by the
+ * same exact/containment logic, so within-run splits self-heal too.
+ */
+function coalesceByIdentity(ledger: Ledger, groups: Group[]): ResolvedGroup[] {
+    const out: ResolvedGroup[] = [];
+    for (const group of groups) {
+        const names = groupNames(group);
+        const kind = kindOf(group);
+        const resolution = resolveEntity(ledger, names, kind);
+        let target: ResolvedGroup | undefined;
+        if (resolution.entity) {
+            target = out.find((r) => r.entity?.id === resolution.entity!.id);
+        } else {
+            const norm = names.map((n) => n.toLowerCase().replace(/\s+/g, ' ').trim());
+            target = out.find((r) => !r.entity && kindOf(r.group) === kind
+                && groupNames(r.group).some((h) => {
+                    const hn = h.toLowerCase().replace(/\s+/g, ' ').trim();
+                    return norm.includes(hn) || names.some((n) => tokenContainment(n, h));
+                }));
+        }
+        if (target) mergeGroupInto(target.group, group);
+        else out.push({ group, entity: resolution.entity, band: resolution.band, score: resolution.score });
+    }
+    return out;
+}
+
 const canonicalOf = (g: Group): string => {
     // Longest name wins: "Bram Aldercott" over "Bram".
     return [...g.names.values()].sort((a, b) => b.length - a.length)[0] ?? 'Unnamed';
@@ -113,16 +167,16 @@ export function runCandidacy(input: CandidacyInput): CandidacyResult {
     const groups = groupObservations(input.observations, input.fallbackAnchor);
     const drafts: { proposal: Proposal; priority: number }[] = [];
     const newEntityIds: string[] = [];
+    /** Entities this run's observations touched — the merge pass runs over these. */
+    const touched = new Map<string, Group>();
 
-    for (const group of groups) {
+    for (const { group, entity, band, score } of coalesceByIdentity(ledger, groups)) {
         const canonical = canonicalOf(group);
-        const allNames = [...group.names.values(), ...group.aliases.values()];
+        const allNames = groupNames(group);
 
-        // Resolve against the registry (M0 exact/alias matching; ladder lands in M3).
-        let entity: RegistryEntity | null = null;
-        for (const name of allNames) {
-            entity = findByName(ledger, name);
-            if (entity) break;
+        if (entity && band > 1) {
+            const how = band === 3 ? 'containment' : `similarity ${score.toFixed(2)}`;
+            trace(canonical, `→ resolved to "${entity.canonical}" via ${how} (band ${band})`);
         }
 
         // Accumulate cross-chat cache (§4.2) on resolved entities.
@@ -150,6 +204,8 @@ export function runCandidacy(input: CandidacyInput): CandidacyResult {
             entity.mentionsSinceRejected = 0;
             trace(canonical, `↻ cooldown complete — candidate again`);
         }
+
+        if (entity) touched.set(entity.id, group);
 
         if (entity?.state === 'promoted' && entity.entryRef) {
             // ---- update path: new facts vs the current entry content ----
@@ -204,6 +260,7 @@ export function runCandidacy(input: CandidacyInput): CandidacyResult {
             });
             target.lastSeen = group.evidence[group.evidence.length - 1] ?? null;
             newEntityIds.push(target.id);
+            touched.set(target.id, group);
         }
         trace(canonical, `✓ create proposal: ${salience}, evidence ${evidenceCount} (needed ${needed})`);
         drafts.push({
@@ -215,6 +272,37 @@ export function runCandidacy(input: CandidacyInput): CandidacyResult {
                 keys: [target.canonical, ...target.aliases].slice(0, 6),
                 core: target.blurb ? { Role: target.blurb } : {},
                 chronicle: group.facts.map((f) => `${f.anchor} ${f.text}`),
+            }),
+        });
+    }
+
+    // ---- §6 band-4 merge derivation ----
+    // Re-derived from registry similarity every run (like all pending state), so
+    // withdrawal is free; a rejected merge writes notSameAs and never re-asks.
+    const pairSeen = new Set<string>();
+    const creationOrder = Object.keys(ledger.registry);
+    for (const [touchedId, group] of touched) {
+        const entity = ledger.registry[touchedId];
+        if (!entity || (entity.state !== 'candidate' && entity.state !== 'promoted')) continue;
+        const found = findAmbiguity(ledger, entity);
+        if (!found) continue;
+        const pairKey = [entity.id, found.entity.id].sort().join('|');
+        if (pairSeen.has(pairKey)) continue;
+        pairSeen.add(pairKey);
+        const { loser, survivor } = mergeDirection(entity, found.entity, creationOrder);
+        bump('merge_proposed');
+        trace(entity.canonical, `? "${loser.canonical}" may be the same as "${survivor.canonical}" (${found.why}) — merge proposed`);
+        trace(found.entity.canonical, `? "${loser.canonical}" may be the same as "${survivor.canonical}" (${found.why}) — merge proposed`);
+        drafts.push({
+            priority: 5000 + found.score * 100, // identity questions outrank everything (§6)
+            proposal: makeProposal('merge', loser.id, group, {
+                kind: loser.kind,
+                uid: null,
+                label: `${loser.canonical} → ${survivor.canonical}`,
+                keys: [],
+                core: { Why: found.why },
+                chronicle: [],
+                mergeInto: survivor.id,
             }),
         });
     }
@@ -238,7 +326,46 @@ export function runCandidacy(input: CandidacyInput): CandidacyResult {
     return { pending: newPending, withdrawnPids, newEntityIds, tally, explain };
 }
 
-function makeProposal(kind: 'create' | 'update', entityId: string, group: Group, payload: ProposalPayload): Proposal {
+/**
+ * The strongest still-ambiguous double for an entity: same kind, trigram score
+ * in/above the band OR token containment (which heals pre-ladder registries),
+ * excluding pairs the user already ruled out via notSameAs.
+ */
+function findAmbiguity(ledger: Ledger, entity: RegistryEntity): { entity: RegistryEntity; score: number; why: string } | null {
+    const names = [entity.canonical, ...entity.aliases];
+    let best: { entity: RegistryEntity; score: number; why: string } | null = null;
+    for (const other of Object.values(ledger.registry)) {
+        if (other.id === entity.id || other.kind !== entity.kind) continue;
+        if (other.state === 'merged' || other.state === 'blacklisted') continue;
+        if (entity.notSameAs?.includes(other.id) || other.notSameAs?.includes(entity.id)) continue;
+        const otherNames = [other.canonical, ...other.aliases];
+        let score = 0;
+        let why = '';
+        for (const a of names) for (const b of otherNames) {
+            if (digitTwins(a, b)) continue; // "Guard 1"/"Guard 2": distinct on purpose
+            const s = trigramJaccard(a, b);
+            if (s > score) { score = s; why = `${Math.round(s * 100)}% name similarity`; }
+            if (score < 1 && tokenContainment(a, b)) {
+                score = 1;
+                why = 'one name contains the other';
+            }
+        }
+        if (score >= AMBIGUOUS_AT && (!best || score > best.score)) best = { entity: other, score, why };
+    }
+    return best;
+}
+
+/** Merge into the promoted one; between equals, into the older registry entry. */
+function mergeDirection(a: RegistryEntity, b: RegistryEntity, creationOrder: string[]): { loser: RegistryEntity; survivor: RegistryEntity } {
+    const aPromoted = a.state === 'promoted';
+    const bPromoted = b.state === 'promoted';
+    if (aPromoted !== bPromoted) return aPromoted ? { loser: b, survivor: a } : { loser: a, survivor: b };
+    return creationOrder.indexOf(a.id) <= creationOrder.indexOf(b.id)
+        ? { loser: b, survivor: a }
+        : { loser: a, survivor: b };
+}
+
+function makeProposal(kind: 'create' | 'update' | 'merge', entityId: string, group: Group, payload: ProposalPayload): Proposal {
     return {
         pid: proposalId(),
         kind,

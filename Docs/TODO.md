@@ -108,9 +108,42 @@
       UI affordance not built)
 - [ ] 6 pending Harrow proposals left in the inbox — the user's first real
       review session
-- [ ] M3 next: identity ladder (containment + trigram bands), merge proposals
+- [x] M3 next: identity ladder (containment + trigram bands), merge proposals
 - [ ] Measure whether provider prefix caching makes request packing redundant on the live
       path (defer to M1.5 — tuning, not blocking)
+
+## M3 — Identity ladder + merges (functionally complete, 2026-07-31)
+
+- [x] `identity.ts` (§6, pure): exact/alias → token containment → trigram bands
+      (≥0.85 resolve, 0.55–0.85 → merge proposal) → new entity. Guards earned
+      during build: stopword/initial guard ("the", "C." never match), digit-twin
+      guard ("Guard 1"≠"Guard 2"), same-kind gate for fuzzy bands (the live
+      Wendy Colwell vs boat "Wendy C." case), and **band-3 asymmetry** — a long
+      observed name never silently resolves through a short alias ("Merle
+      Cooper" vs alias "Merle" escalates as a merge question instead)
+- [x] Candidacy: resolution coalescing pass — mention-streams landing on the
+      same entity pool their evidence ("Lorraine Lunt" + bare "Lorraine" = one
+      stream, found live as a real held-evidence bug); unresolved streams
+      coalesce by containment within a run
+- [x] Merge proposals are DERIVED like all pending state (withdrawal free);
+      re-derived from registry similarity each run; containment between two
+      existing entities also proposes (heals pre-ladder registries);
+      reject records `notSameAs` both ways — never re-asks; never auto-approved
+- [x] Merge apply (§13.2 ledger-first): aliases transfer, loser's decided
+      proposals re-point so the survivor's fold absorbs them, loser's pending
+      superseded, loser tombstoned (`mergedInto`), loser's entry deleted,
+      survivor re-folded + projHash. Un-merge NOT supported (revert refuses)
+- [x] Inbox UI: merge card ("Loser → Survivor", why-line, ⇥ Merge / ✗ Keep
+      separate); /ow-why traces resolution band
+- [x] 79 tests green; live-verified on Harrow Island (39 msgs now): seeded
+      drift double → merge derived (60% similarity, promoted survivor, sorted
+      first), approved via UI (tombstone + alias transfer + entry intact +
+      `entities_merged` journaled); reject path → notSameAs, no re-ask;
+      real registry produced zero spurious merges. Test doubles cleaned out.
+- [ ] Un-merge / merge-revert (P8 gap, deliberate): recreate manually if needed
+- [ ] Relation hints raising the band (§6) — not in v1
+- [ ] M4 next: roster + key-quality heuristic (Duke's "the dog" keys), or
+      M1.5 backfill + packing — user's call
 
 Deferred by design: inbox UI wireframe (sketch during M2), i18n, README.
 

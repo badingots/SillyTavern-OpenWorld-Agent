@@ -145,6 +145,62 @@ describe('runCandidacy rules', () => {
         expect(r.tally['held_max_inbox']).toBe(25);
     });
 
+    it('spelling drift derives a merge proposal alongside the create (§6 band 4)', () => {
+        const ledger = emptyLedger();
+        const first = runCandidacy(input([obs('m1', [ent({ name: 'Bram Aldercott', salience: 'central' })])], ledger));
+        applyCandidacy(ledger, first);
+        // Drifted spelling: not close enough to resolve, close enough to ask.
+        const r = runCandidacy(input([
+            obs('m1', [ent({ name: 'Bram Aldercott', salience: 'central' })]),
+            obs('m2', [ent({ name: 'Bramm Aldercot', salience: 'central' })]),
+        ], ledger));
+        const merge = r.pending.find((p) => p.kind === 'merge');
+        expect(merge).toBeDefined();
+        expect(merge!.payload.label).toBe('Bramm Aldercot → Bram Aldercott'); // older survives
+        expect(merge!.payload.mergeInto).toBeDefined();
+        expect(r.tally['merge_proposed']).toBe(1);
+        // Merge sorts first: identity questions outrank creates.
+        expect(r.pending[0]!.kind).toBe('merge');
+    });
+
+    it('a rejected merge (notSameAs) never re-asks', () => {
+        const ledger = emptyLedger();
+        const observations = [
+            obs('m1', [ent({ name: 'Bram Aldercott', salience: 'central' })]),
+            obs('m2', [ent({ name: 'Bramm Aldercot', salience: 'central' })]),
+        ];
+        const r1 = runCandidacy(input(observations, ledger));
+        applyCandidacy(ledger, r1);
+        const merge = ledger.inbox.find((p) => p.kind === 'merge')!;
+        const a = ledger.registry[merge.entityId]!;
+        const b = ledger.registry[merge.payload.mergeInto!]!;
+        a.notSameAs = [b.id]; // what rejectProposal records
+        const r2 = runCandidacy(input(observations, ledger));
+        expect(r2.pending.find((p) => p.kind === 'merge')).toBeUndefined();
+    });
+
+    it('numbered names are distinct on purpose — no merge for Guard 1 vs Guard 2', () => {
+        const r = runCandidacy(input([
+            obs('m1', [ent({ name: 'Guard 1', salience: 'central' })]),
+            obs('m2', [ent({ name: 'Guard 2', salience: 'central' })]),
+        ]));
+        expect(r.pending.filter((p) => p.kind === 'create')).toHaveLength(2);
+        expect(r.pending.find((p) => p.kind === 'merge')).toBeUndefined();
+    });
+
+    it('short mentions resolve into the full name via containment — no duplicate entity', () => {
+        const ledger = emptyLedger();
+        const first = runCandidacy(input([obs('m1', [ent({ name: 'Lorraine Lunt', salience: 'central' })])], ledger));
+        applyCandidacy(ledger, first);
+        const r = runCandidacy(input([
+            obs('m1', [ent({ name: 'Lorraine Lunt', salience: 'central' })]),
+            obs('m2', [ent({ name: 'Lorraine' })]),
+        ], ledger));
+        expect(r.newEntityIds).toHaveLength(0);
+        expect(r.pending.filter((p) => p.kind === 'create')).toHaveLength(1);
+        expect(r.pending[0]!.evidence).toHaveLength(2); // both messages count as one stream
+    });
+
     it('explain traces the held rule for /ow-why', () => {
         const r = runCandidacy(input(
             [obs('m1', [ent({ name: 'Wendy Colwell' })])],

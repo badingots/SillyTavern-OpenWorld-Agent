@@ -4,10 +4,11 @@ import { renderContent, writeEntry } from './books.js';
 import { foldEntity } from './fold.js';
 import type { Journal } from './journal.js';
 import { saveLedger } from './ledger.js';
+import { mergeEntities } from './registry.js';
 import { getSettings } from './settings.js';
 import * as st from './st.js';
 import { bookNameFor } from './sandbox.js';
-import type { Ledger, Proposal } from './types.js';
+import type { Ledger, Proposal, RegistryEntity } from './types.js';
 
 /**
  * Inbox operations (§5 Stages 3–4). Every write follows §13.2 ordering:
@@ -28,6 +29,15 @@ export async function approveProposal(ledger: Ledger, pid: string, journal: Jour
     const entity = ledger.registry[proposal.entityId];
     if (!entity) return { ok: false, message: 'entity missing from registry' };
 
+    // Merge target must be valid BEFORE we record any intent.
+    let survivor: RegistryEntity | null = null;
+    if (proposal.kind === 'merge') {
+        survivor = proposal.payload.mergeInto ? ledger.registry[proposal.payload.mergeInto] ?? null : null;
+        if (!survivor || survivor.state === 'merged' || survivor.state === 'blacklisted') {
+            return { ok: false, message: 'merge target missing or unavailable' };
+        }
+    }
+
     // Ledger first: record the decision…
     proposal.status = 'approved';
     proposal.decidedAt = Date.now();
@@ -39,6 +49,44 @@ export async function approveProposal(ledger: Ledger, pid: string, journal: Jour
         return { ok: false, message: 'ledger save failed — nothing written (§13.3)' };
     }
     journal.record('proposal_approved', { pid, entityId: entity.id, kind: proposal.kind });
+
+    if (proposal.kind === 'merge' && survivor) {
+        // ---- merge path (§6): loser folds into survivor; books follow. ----
+        const loserEntry = entity.entryRef;
+        const { repointed } = mergeEntities(ledger, entity.id, survivor.id, Date.now());
+        journal.record('entities_merged', { loser: entity.id, survivor: survivor.id, repointed });
+        const prefix = getSettings().worlds[ledger.worldId]?.prefix;
+        if (!prefix) {
+            await saveLedger(ledger);
+            return { ok: false, message: 'merged in ledger, but world missing from index — books not updated' };
+        }
+        if (loserEntry) {
+            const book = bookNameFor(prefix, loserEntry.kind);
+            const data = await st.loadBook(book);
+            if (data?.entries?.[String(loserEntry.uid)]) {
+                delete data.entries[String(loserEntry.uid)];
+                await st.saveBook(book, data);
+                journal.record('entry_removed', { entityId: entity.id, book, uid: loserEntry.uid });
+            }
+        }
+        // Re-fold the survivor: repointed decided content lands in its entry.
+        const merged = foldEntity(ledger, survivor.id);
+        if (merged) {
+            merged.uid = survivor.entryRef?.uid ?? null;
+            merged.label = survivor.canonical;
+            const outcome = await writeEntry(prefix, merged);
+            if (outcome.ok && outcome.uid !== null) {
+                survivor.entryRef = { kind: merged.kind, uid: outcome.uid };
+                survivor.projHash = outcome.contentHash;
+                survivor.state = 'promoted';
+            } else {
+                journal.record('book_write_failed', { pid, book: outcome.book });
+            }
+        }
+        const done = await saveLedger(ledger);
+        if (!done.ok) journal.record('ledger_save_failed', { stage: 'merge_projection', pid });
+        return { ok: true, message: `${entity.canonical} merged into ${survivor.canonical}` };
+    }
 
     // …then fold and write the book.
     const folded = foldEntity(ledger, entity.id);
@@ -73,6 +121,15 @@ export async function rejectProposal(ledger: Ledger, pid: string, journal: Journ
         entity.state = 'rejected';
         entity.mentionsSinceRejected = 0;
     }
+    if (entity && proposal.kind === 'merge' && proposal.payload.mergeInto) {
+        // "These are different" is an identity fact — record it both ways so
+        // candidacy never re-asks (§6).
+        const other = ledger.registry[proposal.payload.mergeInto];
+        if (other) {
+            if (!entity.notSameAs?.includes(other.id)) entity.notSameAs = [...(entity.notSameAs ?? []), other.id];
+            if (!other.notSameAs?.includes(entity.id)) other.notSameAs = [...(other.notSameAs ?? []), entity.id];
+        }
+    }
     const save = await saveLedger(ledger);
     journal.record('proposal_rejected', { pid, entityId: proposal.entityId, saved: save.ok });
     return { ok: save.ok, message: save.ok ? 'rejected' : 'rejected (ledger save failed!)' };
@@ -100,6 +157,7 @@ export async function blacklistEntity(ledger: Ledger, pid: string, journal: Jour
 export async function revertProposal(ledger: Ledger, pid: string, journal: Journal): Promise<OpResult> {
     const proposal = ledger.inbox.find((p) => p.pid === pid && (p.status === 'approved' || p.status === 'auto-approved'));
     if (!proposal) return { ok: false, message: 'proposal is not approved' };
+    if (proposal.kind === 'merge') return { ok: false, message: 'un-merge is not supported — recreate the entity manually if needed' };
     const entity = ledger.registry[proposal.entityId];
     if (!entity) return { ok: false, message: 'entity missing' };
 

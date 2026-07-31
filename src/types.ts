@@ -34,6 +34,8 @@ export interface RegistryEntity {
     lastSeen: MsgRef | null;
     /** Mentions observed since rejection — drives the reject cooldown (§5 Stage 2). */
     mentionsSinceRejected?: number;
+    /** Entity ids the user has ruled OUT merging with — a rejected merge never re-asks (§6). */
+    notSameAs?: string[];
 }
 
 export type ProposalKind = 'create' | 'update' | 'merge' | 'compact' | 'external-edit';
@@ -47,6 +49,8 @@ export interface ProposalPayload {
     core: Record<string, string>;
     chronicle: string[];
     wi?: Partial<WiFields>;
+    /** merge proposals only: the surviving entity this one would merge into. */
+    mergeInto?: string;
 }
 
 export interface Proposal {
