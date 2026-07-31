@@ -44,9 +44,17 @@
       registry, books write path (explicit WI fields), binding+mode, activation reconcile,
       commands (/ow-status /ow-mode /ow-add /ow-journal /ow-dump /ow-debug)
 - [x] 25 unit tests green; build green
-- [ ] Live smoke test in ST: install, `/ow-add`, verify book creation + WI fields +
-      activation + mode gating + branch inheritance
+- [x] Live smoke test in ST 1.18.0 (2026-07-31, agent-driven in browser): write path,
+      WI fields, mint-on-first-write + prefix dedup ("Maggie2"), activation reconcile,
+      mode gating, metadata persistence on disk — all verified. Three bugs found+fixed:
+      command output invisible (STScript pipe — added `echoSystem`), `activeBookNames`
+      read a nonexistent context property (now reads the `#world_info` DOM, the surface
+      `/world` itself manipulates), `loadWorldInfo` returns a dummy for missing books
+      (existence now checked against the file list). Double-module-eval guard added.
+- [ ] Branch-inheritance live check (verified in ST source; not yet exercised live)
 - [ ] Settings drawer UI (deferred; slash commands carry M0)
+- [ ] Test leftovers in ST data: world `w_d3p2pz2s` ("Maggie2"), `Maggie2_Characters`
+      book, one extra Maggie chat (2026-07-31@10h42) — delete at leisure
 - [ ] Measure whether provider prefix caching makes request packing redundant on the live
       path (defer to M1.5 — tuning, not blocking)
 

@@ -76,8 +76,11 @@ export async function setBookActive(name: string, active: boolean): Promise<void
 }
 
 export function activeBookNames(): string[] {
-    const sel = ctx().worldInfoSettings?.globalSelect ?? ctx().selected_world_info ?? [];
-    return Array.isArray(sel) ? [...sel] : [];
+    // getContext() does NOT expose the global selection (verified against 1.18.0
+    // st-context.js). Read the #world_info select instead — the exact surface the
+    // /world command manipulates (option text = book name, prop('selected')).
+    const options = document.querySelectorAll<HTMLOptionElement>('#world_info option:checked');
+    return Array.from(options).map((o) => o.text.trim()).filter(Boolean);
 }
 
 // ---------- UI ----------
@@ -85,6 +88,21 @@ export function toast(kind: 'info' | 'success' | 'warning' | 'error', message: s
     const t = (globalThis as any).toastr;
     if (t?.[kind]) t[kind](message, 'OpenWorld');
     else console.log(`[OpenWorld/${kind}] ${message}`);
+}
+
+/**
+ * Show multiline command output in the chat as a system message. Slash-command
+ * return values go to the STScript pipe and are INVISIBLE unless piped to /echo
+ * — every user-facing command must call this explicitly.
+ */
+export function echoSystem(text: string): void {
+    const c = ctx();
+    if (typeof c.sendSystemMessage === 'function') {
+        const escaped = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        c.sendSystemMessage('generic', `<pre style="white-space:pre-wrap">${escaped}</pre>`);
+    } else {
+        toast('info', text);
+    }
 }
 
 // ---------- slash commands ----------

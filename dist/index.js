@@ -130,13 +130,22 @@ async function setBookActive(name, active) {
   }
 }
 function activeBookNames() {
-  const sel = ctx().worldInfoSettings?.globalSelect ?? ctx().selected_world_info ?? [];
-  return Array.isArray(sel) ? [...sel] : [];
+  const options = document.querySelectorAll("#world_info option:checked");
+  return Array.from(options).map((o) => o.text.trim()).filter(Boolean);
 }
 function toast(kind, message) {
   const t = globalThis.toastr;
   if (t?.[kind]) t[kind](message, "OpenWorld");
   else console.log(`[OpenWorld/${kind}] ${message}`);
+}
+function echoSystem(text) {
+  const c = ctx();
+  if (typeof c.sendSystemMessage === "function") {
+    const escaped = text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    c.sendSystemMessage("generic", `<pre style="white-space:pre-wrap">${escaped}</pre>`);
+  } else {
+    toast("info", text);
+  }
 }
 function registerCommand(opts) {
   const c = ctx();
@@ -391,11 +400,11 @@ function effectiveWi(kind, overrides) {
 async function writeEntry(prefix, payload) {
   const book = bookNameFor(prefix, payload.kind);
   try {
+    const existing_books = await bookNames();
+    const created = !existing_books.includes(book);
     let data = await loadBook(book);
-    let created = false;
     if (!data || typeof data !== "object" || !data.entries) {
       data = { entries: {} };
-      created = true;
     }
     const uid = payload.uid ?? nextUid(data.entries);
     const content = renderContent(payload.core, payload.chronicle);
@@ -469,19 +478,25 @@ function registerCommands(journal) {
       const binding = getBinding();
       const settings = getSettings();
       if (!binding?.worldId) {
-        return `Unbound chat. Mode policy for new chats: ${settings.enableInNewChats}. A world is minted on first write.`;
+        const text2 = `Unbound chat. Mode policy for new chats: ${settings.enableInNewChats}. A world is minted on first write.`;
+        echoSystem(text2);
+        return text2;
       }
       const index = settings.worlds[binding.worldId];
       const ledger2 = await loadLedger(binding.worldId);
       if (!index || !ledger2) {
-        return `⚠ Dangling binding: world "${binding.worldId}" has no ledger. Re-bind or import (§13.4). Nothing will be written.`;
+        const text2 = `⚠ Dangling binding: world "${binding.worldId}" has no ledger. Re-bind or import (§13.4). Nothing will be written.`;
+        echoSystem(text2);
+        return text2;
       }
       const entities = Object.values(ledger2.registry).filter((e) => e.state !== "merged");
-      return [
+      const text = [
         `World: ${index.displayName} (${binding.worldId}) · prefix "${index.prefix}" · rev ${ledger2.rev}`,
         `Mode: ${binding.mode}`,
         `Registry: ${entities.length} entities (${entities.filter((e) => e.state === "promoted").length} promoted) · inbox: ${ledger2.inbox.length}`
       ].join("\n");
+      echoSystem(text);
+      return text;
     }
   });
   registerCommand({
@@ -509,12 +524,14 @@ function registerCommands(journal) {
     name: "ow-journal",
     help: "OpenWorld: print the last N decision-journal events (default 20).",
     unnamedDescription: "number of events",
-    callback: (_named, text) => {
-      const n = Math.max(1, Math.min(500, parseInt(text, 10) || 20));
+    callback: (_named, arg) => {
+      const n = Math.max(1, Math.min(500, parseInt(arg, 10) || 20));
       const lines = journal.tail(n).map(
         (e) => `#${e.seq} ${new Date(e.at).toLocaleTimeString()} ${e.event} ${JSON.stringify(e.data)}`
       );
-      return lines.join("\n") || "(journal empty)";
+      const text = lines.join("\n") || "(journal empty)";
+      echoSystem(text);
+      return text;
     }
   });
   registerCommand({
@@ -534,6 +551,7 @@ function registerCommands(journal) {
       };
       const text = JSON.stringify(dump, null, 2);
       console.log("[OpenWorld] dump:\n" + text);
+      echoSystem(`Dump written to browser console (${text.length} chars). Pipe to a variable or copy from console.`);
       return text;
     }
   });
@@ -631,6 +649,7 @@ function registerCommands(journal) {
       const settings = getSettings();
       settings.debugMode = !settings.debugMode;
       saveSettings();
+      toast("info", `debugMode: ${settings.debugMode}`);
       return `debugMode: ${settings.debugMode}`;
     }
   });
@@ -702,8 +721,12 @@ globalThis.openworldOnDisable = async function openworldOnDisable() {
     error("disable hook failed", e);
   }
 };
-try {
-  init();
-} catch (e) {
-  console.error("[OpenWorld] init failed", e);
+const INIT_FLAG = "__openworld_initialized";
+if (!globalThis[INIT_FLAG]) {
+  globalThis[INIT_FLAG] = true;
+  try {
+    init();
+  } catch (e) {
+    console.error("[OpenWorld] init failed", e);
+  }
 }

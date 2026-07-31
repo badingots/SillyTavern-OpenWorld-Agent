@@ -100,11 +100,14 @@ export interface WriteOutcome {
 export async function writeEntry(prefix: string, payload: ProposalPayload): Promise<WriteOutcome> {
     const book = bookNameFor(prefix, payload.kind);
     try {
+        // loadWorldInfo returns a DUMMY empty book for missing files (server /get
+        // with allowDummy=true, verified live) — existence must come from the
+        // file list, not from load nullness.
+        const existing_books = await st.bookNames();
+        const created = !existing_books.includes(book);
         let data = await st.loadBook(book);
-        let created = false;
         if (!data || typeof data !== 'object' || !data.entries) {
             data = { entries: {} };
-            created = true;
         }
 
         const uid = payload.uid ?? nextUid(data.entries);

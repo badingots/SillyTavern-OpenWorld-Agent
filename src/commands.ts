@@ -20,19 +20,25 @@ export function registerCommands(journal: Journal): void {
             const binding = getBinding();
             const settings = getSettings();
             if (!binding?.worldId) {
-                return `Unbound chat. Mode policy for new chats: ${settings.enableInNewChats}. A world is minted on first write.`;
+                const text = `Unbound chat. Mode policy for new chats: ${settings.enableInNewChats}. A world is minted on first write.`;
+                st.echoSystem(text);
+                return text;
             }
             const index = settings.worlds[binding.worldId];
             const ledger = await loadLedger(binding.worldId);
             if (!index || !ledger) {
-                return `⚠ Dangling binding: world "${binding.worldId}" has no ledger. Re-bind or import (§13.4). Nothing will be written.`;
+                const text = `⚠ Dangling binding: world "${binding.worldId}" has no ledger. Re-bind or import (§13.4). Nothing will be written.`;
+                st.echoSystem(text);
+                return text;
             }
             const entities = Object.values(ledger.registry).filter((e) => e.state !== 'merged');
-            return [
+            const text = [
                 `World: ${index.displayName} (${binding.worldId}) · prefix "${index.prefix}" · rev ${ledger.rev}`,
                 `Mode: ${binding.mode}`,
                 `Registry: ${entities.length} entities (${entities.filter((e) => e.state === 'promoted').length} promoted) · inbox: ${ledger.inbox.length}`,
             ].join('\n');
+            st.echoSystem(text);
+            return text;
         },
     });
 
@@ -62,12 +68,14 @@ export function registerCommands(journal: Journal): void {
         name: 'ow-journal',
         help: 'OpenWorld: print the last N decision-journal events (default 20).',
         unnamedDescription: 'number of events',
-        callback: (_named, text) => {
-            const n = Math.max(1, Math.min(500, parseInt(text, 10) || 20));
+        callback: (_named, arg) => {
+            const n = Math.max(1, Math.min(500, parseInt(arg, 10) || 20));
             const lines = journal.tail(n).map((e) =>
                 `#${e.seq} ${new Date(e.at).toLocaleTimeString()} ${e.event} ${JSON.stringify(e.data)}`,
             );
-            return lines.join('\n') || '(journal empty)';
+            const text = lines.join('\n') || '(journal empty)';
+            st.echoSystem(text);
+            return text;
         },
     });
 
@@ -88,6 +96,7 @@ export function registerCommands(journal: Journal): void {
             };
             const text = JSON.stringify(dump, null, 2);
             console.log('[OpenWorld] dump:\n' + text);
+            st.echoSystem(`Dump written to browser console (${text.length} chars). Pipe to a variable or copy from console.`);
             return text;
         },
     });
@@ -193,6 +202,7 @@ export function registerCommands(journal: Journal): void {
             const settings = getSettings();
             settings.debugMode = !settings.debugMode;
             saveSettings();
+            st.toast('info', `debugMode: ${settings.debugMode}`);
             return `debugMode: ${settings.debugMode}`;
         },
     });

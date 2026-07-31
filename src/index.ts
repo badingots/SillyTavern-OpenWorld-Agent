@@ -62,9 +62,14 @@ function init(): void {
     }
 };
 
-// ST loads extension modules after the app is ready; guard anyway.
-try {
-    init();
-} catch (e) {
-    console.error('[OpenWorld] init failed', e);
+// ST can evaluate the extension module twice (activation runs more than once at
+// boot); a second init would double every event listener. Hard guard.
+const INIT_FLAG = '__openworld_initialized';
+if (!(globalThis as any)[INIT_FLAG]) {
+    (globalThis as any)[INIT_FLAG] = true;
+    try {
+        init();
+    } catch (e) {
+        console.error('[OpenWorld] init failed', e);
+    }
 }
