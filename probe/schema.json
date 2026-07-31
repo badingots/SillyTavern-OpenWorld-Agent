@@ -1,0 +1,50 @@
+{
+  "type": "object",
+  "properties": {
+    "when": {
+      "type": ["string", "null"],
+      "description": "In-world time stated in the target message, verbatim, or null."
+    },
+    "entities": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": ["character", "location", "item", "faction", "event"]
+          },
+          "name": { "type": "string" },
+          "aliases": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "salience": {
+            "type": "string",
+            "enum": ["incidental", "notable", "central"]
+          },
+          "facts": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "relations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "to": { "type": "string" },
+                "type": { "type": "string" }
+              },
+              "required": ["to", "type"],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["kind", "name", "aliases", "salience", "facts", "relations"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["when", "entities"],
+  "additionalProperties": false
+}
