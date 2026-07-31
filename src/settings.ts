@@ -9,6 +9,20 @@ export function defaultSettings(): OwSettings {
         debugMode: false,
         enableInNewChats: 'on',
         worlds: {},
+        extraction: {
+            profileId: '',
+            autoExtract: true, // safe even when on: no profile → journaled no-op
+            includeUser: false,
+            minChars: 200,
+            lag: 1,
+            maxLookback: 20,
+            triggerThreshold: 2,
+            parallel: 1,
+            timeDelayMs: 0,
+            retryBudget: 3,
+            maxResponseTokens: 2048,
+            contextWindow: 3,
+        },
     };
 }
 
@@ -34,7 +48,13 @@ export function migrateSettings(raw: Record<string, any> | undefined): OwSetting
         current = step(current);
     }
     // Fill any missing keys with defaults without clobbering existing values.
-    return { ...defaultSettings(), ...current } as OwSettings;
+    // Nested blocks merge one level deep so additive sub-keys arrive on upgrade.
+    const defaults = defaultSettings();
+    return {
+        ...defaults,
+        ...current,
+        extraction: { ...defaults.extraction, ...(current.extraction ?? {}) },
+    } as OwSettings;
 }
 
 let cached: OwSettings | null = null;

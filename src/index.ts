@@ -1,6 +1,7 @@
-import { syncBookActivation } from './activation.js';
 import { registerCommands } from './commands.js';
 import { JOURNAL_KEY } from './constants.js';
+import { injectStyles } from './display.js';
+import { makeQueue, wireEvents } from './events.js';
 import { Journal, type JournalStore } from './journal.js';
 import { log, error, setDebugLogging } from './logger.js';
 import { getSettings } from './settings.js';
@@ -27,20 +28,12 @@ function init(): void {
     setDebugLogging(settings.debugMode);
 
     const journal = new Journal(chatJournalStore());
-    registerCommands(journal);
+    const queue = makeQueue(journal);
+    registerCommands(journal, queue);
+    wireEvents(journal, queue);
+    injectStyles();
 
-    st.onEvent('CHAT_CHANGED', () => {
-        void (async () => {
-            try {
-                journal.record('chat_changed', { chat: st.currentChatId() });
-                await syncBookActivation(journal);
-            } catch (e) {
-                error('CHAT_CHANGED handler failed', e);
-            }
-        })();
-    });
-
-    log('OpenWorld Agent initialized (M0). Commands: /ow-status /ow-mode /ow-add /ow-journal /ow-dump /ow-debug');
+    log('OpenWorld Agent initialized (M1). Commands: /ow-status /ow-mode /ow-profile /ow-extract /ow-auto /ow-stop /ow-add /ow-journal /ow-dump /ow-debug');
 }
 
 /**

@@ -52,9 +52,33 @@
       `/world` itself manipulates), `loadWorldInfo` returns a dummy for missing books
       (existence now checked against the file list). Double-module-eval guard added.
 - [ ] Branch-inheritance live check (verified in ST source; not yet exercised live)
-- [ ] Settings drawer UI (deferred; slash commands carry M0)
+- [ ] Settings drawer UI (deferred; slash commands carry M0/M1)
 - [ ] Test leftovers in ST data: world `w_d3p2pz2s` ("Maggie2"), `Maggie2_Characters`
       book, one extra Maggie chat (2026-07-31@10h42) — delete at leisure
+
+## M1 — Extraction (functionally complete, 2026-07-31)
+
+- [x] Layer 1: observation records on messages (owMsgId, hash, swipe mirror),
+      error state with retry budget + backoff (§13.1)
+- [x] Inclusion criteria incl. OOC exclusion (probe follow-up) — caught a real OOC
+      message live in the Harrow corpus
+- [x] Derived work-list scan (P2): lag, maxLookback, hash-drift re-extraction
+      (edits/continues need zero event bookkeeping), per-scan tally journaled
+- [x] Extractor: probe prompt + schema graduated; native json_schema first
+      (verified working through ST→OpenRouter), prompt-engineered JSON fallback,
+      one zod validation point; postprocess backstops (player, pronouns,
+      within-response dedup — probe follow-up)
+- [x] Extraction queue (pool, dedup, stop, delay); event layer with guards
+      (mode-first, just_opened, just_aborted, new-swipe clear)
+- [x] Under-message badges (MessageSummarize display pattern)
+- [x] Commands: /ow-profile /ow-extract /ow-auto /ow-stop
+- [x] Live-verified on Harrow Island (15/15 extracted, 0 errors, resumed
+      across a reload mid-run — P2 resumability observed live)
+- [ ] Dev-loop gotcha: browser may serve a cached extension module after deploy;
+      hard-reload (or bump manifest version) before judging behavior
+- [ ] Extraction records now live in the Harrow chat's message extras (real data,
+      harmless; delete via /ow-dump inspection or leave as M2 test input)
+- [ ] M2 next: candidacy reducer + inbox; /ow-why alongside the reducer
 - [ ] Measure whether provider prefix caching makes request packing redundant on the live
       path (defer to M1.5 — tuning, not blocking)
 

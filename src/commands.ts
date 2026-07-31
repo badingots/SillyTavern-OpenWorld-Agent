@@ -1,10 +1,13 @@
 import { syncBookActivation } from './activation.js';
 import { getBinding, getMode, setMode, ensureWorldForWrite } from './binding.js';
 import { writeEntry } from './books.js';
+import { runScan } from './events.js';
 import { proposalId } from './ids.js';
 import type { Journal } from './journal.js';
 import { loadLedger, saveLedger } from './ledger.js';
+import type { ExtractionQueue } from './queue.js';
 import { createEntity, findByName, recordProjection } from './registry.js';
+import { setDebugLogging } from './logger.js';
 import { getSettings, saveSettings } from './settings.js';
 import * as st from './st.js';
 import type { ChatMode, EntityKind, Proposal, ProposalPayload } from './types.js';
@@ -12,7 +15,69 @@ import type { ChatMode, EntityKind, Proposal, ProposalPayload } from './types.js
 const MODES: ChatMode[] = ['on', 'read-only', 'off'];
 const KINDS: EntityKind[] = ['character', 'location', 'item', 'faction', 'event'];
 
-export function registerCommands(journal: Journal): void {
+export function registerCommands(journal: Journal, queue: ExtractionQueue): void {
+    st.registerCommand({
+        name: 'ow-profile',
+        help: 'OpenWorld: get or set the connection profile used for extraction. Bare invocation lists profiles.',
+        unnamedDescription: 'profile name or id',
+        callback: (_named, text) => {
+            const settings = getSettings();
+            const arg = text.trim();
+            if (!arg) {
+                const current = settings.extraction.profileId;
+                const lines = st.connectionProfiles().map((p) =>
+                    `${p.id === current ? '→ ' : '  '}${p.name ?? p.id}`,
+                );
+                const out = lines.length ? `Extraction profile:\n${lines.join('\n')}` : 'No connection profiles exist — create one in Connection Manager.';
+                st.echoSystem(out);
+                return out;
+            }
+            const profile = st.findProfile(arg);
+            if (!profile) {
+                st.echoSystem(`No connection profile matching "${arg}".`);
+                return 'not found';
+            }
+            settings.extraction.profileId = profile.id;
+            saveSettings();
+            journal.record('profile_set', { profile: profile.name ?? profile.id });
+            st.toast('success', `Extraction profile: ${profile.name ?? profile.id}`);
+            return profile.id;
+        },
+    });
+
+    st.registerCommand({
+        name: 'ow-extract',
+        help: 'OpenWorld: run an extraction scan now (ignores the trigger threshold; still respects mode and inclusion criteria).',
+        callback: async () => {
+            const result = await runScan(journal, queue, { manual: true });
+            st.echoSystem(`Extraction: ${result}`);
+            return result;
+        },
+    });
+
+    st.registerCommand({
+        name: 'ow-stop',
+        help: 'OpenWorld: stop queued extractions (in-flight calls finish).',
+        callback: () => {
+            const dropped = queue.stop();
+            journal.record('queue_stopped', { dropped });
+            st.toast('info', `Dropped ${dropped} queued extraction(s).`);
+            return String(dropped);
+        },
+    });
+
+    st.registerCommand({
+        name: 'ow-auto',
+        help: 'OpenWorld: toggle automatic extraction on new messages.',
+        callback: () => {
+            const settings = getSettings();
+            settings.extraction.autoExtract = !settings.extraction.autoExtract;
+            saveSettings();
+            journal.record('auto_extract_toggled', { on: settings.extraction.autoExtract });
+            st.toast('info', `Auto-extract: ${settings.extraction.autoExtract}`);
+            return String(settings.extraction.autoExtract);
+        },
+    });
     st.registerCommand({
         name: 'ow-status',
         help: 'OpenWorld: show binding, world, and mode for the current chat.',
@@ -201,6 +266,7 @@ export function registerCommands(journal: Journal): void {
         callback: () => {
             const settings = getSettings();
             settings.debugMode = !settings.debugMode;
+            setDebugLogging(settings.debugMode); // live, not reload-later
             saveSettings();
             st.toast('info', `debugMode: ${settings.debugMode}`);
             return `debugMode: ${settings.debugMode}`;

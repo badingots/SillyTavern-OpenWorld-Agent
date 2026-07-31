@@ -35,9 +35,76 @@ export function currentChatId(): string | null {
 }
 
 // ---------- events ----------
+function eventName(c: any, name: string): string {
+    return c.eventTypes?.[name] ?? c.event_types?.[name] ?? name;
+}
+
 export function onEvent(name: string, handler: (...args: any[]) => void): void {
     const c = ctx();
-    c.eventSource.on(c.eventTypes?.[name] ?? c.event_types?.[name] ?? name, handler);
+    c.eventSource.on(eventName(c, name), handler);
+}
+
+/** makeLast: run after other extensions' handlers (MessageSummarize's trick). */
+export function onEventLast(name: string, handler: (...args: any[]) => void): void {
+    const c = ctx();
+    const es = c.eventSource;
+    if (typeof es.makeLast === 'function') es.makeLast(eventName(c, name), handler);
+    else es.on(eventName(c, name), handler);
+}
+
+// ---------- chat ----------
+export function chat(): any[] {
+    return ctx().chat ?? [];
+}
+
+export function saveChatDebounced(): void {
+    ctx().saveChatDebounced?.();
+}
+
+/** Names that refer to the player: persona name + the {{user}} macro literal. */
+export function playerNames(): string[] {
+    const c = ctx();
+    const names = new Set<string>();
+    if (typeof c.name1 === 'string' && c.name1) names.add(c.name1);
+    names.add('{{user}}');
+    return [...names];
+}
+
+// ---------- connection profiles / LLM ----------
+export interface ConnectionProfile { id: string; name?: string }
+
+export function connectionProfiles(): ConnectionProfile[] {
+    return ctx().extensionSettings?.connectionManager?.profiles ?? [];
+}
+
+export function findProfile(idOrName: string): ConnectionProfile | null {
+    const needle = idOrName.trim().toLowerCase();
+    return connectionProfiles().find((p) =>
+        p.id === idOrName || (p.name ?? '').toLowerCase() === needle,
+    ) ?? null;
+}
+
+/**
+ * One extraction call through the Connection Manager (the WREC/MessageSummarize
+ * path). overridePayload spreads into the completion payload — json_schema for
+ * providers that support native structured output.
+ */
+export async function sendCompletion(
+    profileId: string,
+    messages: { role: string; content: string }[],
+    maxTokens: number,
+    overridePayload: Record<string, unknown> = {},
+): Promise<string | object> {
+    const c = ctx();
+    const service = c.ConnectionManagerRequestService;
+    if (!service) throw new Error('ConnectionManagerRequestService unavailable — update SillyTavern');
+    const result = await service.sendRequest(profileId, messages, maxTokens, { stream: false, extractData: true }, overridePayload);
+    const content = (result as any)?.content;
+    // With json_schema set, ST parses client-side and returns an OBJECT
+    // (custom-request.js:490) — pass it through; callers validate with zod.
+    if (content && typeof content === 'object') return content;
+    if (typeof content !== 'string' || !content) throw new Error('empty response');
+    return content;
 }
 
 // ---------- world info ----------

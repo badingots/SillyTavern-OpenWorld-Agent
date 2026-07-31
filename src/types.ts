@@ -100,9 +100,74 @@ export interface WorldIndexEntry {
     prefix: string;
 }
 
+// ---------- Layer 1: observations (§4.1) ----------
+
+export interface ExtractedEntity {
+    kind: EntityKind;
+    name: string;
+    aliases: string[];
+    salience: Salience;
+    facts: string[];
+    relations: { to: string; type: string }[];
+}
+
+export interface ObservationError {
+    message: string;
+    /** transient → retry with backoff up to budget; permanent → never auto-retried (§13.1). */
+    kind: 'transient' | 'permanent';
+    attempts: number;
+    lastAt: number;
+}
+
+/** The per-message record at message.extra.openworld. Exactly one of entities/skipped/error describes the state. */
+export interface ObservationRecord {
+    v: number;
+    owMsgId: string;
+    /** contentHash of message.mes at extraction/skip time — drift detection (§10). */
+    hash: string;
+    at: number;
+    /** In-world time, if the narrative stated one. */
+    when?: string | null;
+    entities?: ExtractedEntity[];
+    skipped?: string;
+    error?: ObservationError;
+}
+
+export interface ExtractionSettings {
+    /** Connection profile for extraction calls. Empty = extraction can't run. */
+    profileId: string;
+    autoExtract: boolean;
+    includeUser: boolean;
+    /** Chars, not tokens — deterministic and cheap (~4 chars/token). */
+    minChars: number;
+    lag: number;
+    maxLookback: number;
+    /** Batch-as-trigger-threshold (§5 type A): wait for N pending before running. */
+    triggerThreshold: number;
+    parallel: number;
+    timeDelayMs: number;
+    retryBudget: number;
+    maxResponseTokens: number;
+    /** Rolling context window size in messages (§5 Stage 1). */
+    contextWindow: number;
+}
+
 export interface OwSettings {
     v: number;
     debugMode: boolean;
     enableInNewChats: ChatMode;
     worlds: Record<string, WorldIndexEntry>;
+    extraction: ExtractionSettings;
+}
+
+/** Minimal shape of an ST chat message that Layer 1 touches. */
+export interface StMessage {
+    name?: string;
+    is_user?: boolean;
+    is_system?: boolean;
+    mes: string;
+    swipe_id?: number;
+    swipes?: string[];
+    swipe_info?: { extra?: Record<string, any> }[];
+    extra?: Record<string, any>;
 }
