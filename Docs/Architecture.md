@@ -470,7 +470,7 @@ Default to (1) because it's non-destructive and the upgrade path is easy (§7.5)
 
 | Operation | What happens |
 |---|---|
-| **Promote to shared** ("this world got good") | Rename `worldId` key, update binding, rename books. Metadata-only. |
+| **Promote to shared** ("this world got good") | Rename `worldId` key, update binding, rename books (copy+delete — ST has no rename op) **and retarget any user-made Character-Lore links to them**, mirroring ST's own `updateWorldInfoLinks` (see ST-API-Spikes #2/#3). |
 | **Fork** | Deep-copy ledger under a new ID, copy books, rebind this chat. |
 | **Attach existing chat to existing world** | Rebind, then **re-run candidacy over this chat's observations against the target registry.** |
 | **Detach** | Mint a fresh world, re-run candidacy from observations. |

@@ -32,14 +32,21 @@
 - [ ] **Pick the stack** — bundled TS (WREC's Vite + sillytavern-utils-lib + vitest template)
       vs. plain JS. Recommend WREC's shape: the fold/candidacy/identity reducers are pure
       functions that deserve unit tests from day one
-- [ ] **M0 API spikes** (first tasks *inside* M0, listed so they aren't lost):
-      - [ ] Does branching copy `chat_metadata`? (Architecture §7.1 fallback if not)
-      - [ ] Book create / rename / delete via API — there is **no documented rename op**;
-            §7.5 "rename books on disk" is probably copy+delete (Multihog precedent).
-            Verify, or promote-to-shared needs redesign
-      - [ ] Programmatic per-chat book activation — which API/metadata field?
-      - [ ] `messageFormatter.addHook` + lifecycle hooks: minimum ST version → pin
-            `minimum_client_version` in the manifest
+- [x] **M0 API spikes** → answered from ST 1.18.0 source ([Research/ST-API-Spikes.md](Research/ST-API-Spikes.md)):
+      branch copies metadata ✅; rename = copy+delete (ST does the same) ✅;
+      activation = reconciled global selection (§12 amended) ⚠; manifest hooks ✅ but
+      **`messageFormatter.addHook` absent from 1.18.0** — M6 fallback needed ⚠
+
+## M0 (in progress)
+
+- [x] Scaffold: manifest (`hooks.disable`), Vite+TS+vitest, dist committed
+- [x] Core modules: sandbox, journal, settings+migration, ledger (localforage, rev),
+      registry, books write path (explicit WI fields), binding+mode, activation reconcile,
+      commands (/ow-status /ow-mode /ow-add /ow-journal /ow-dump /ow-debug)
+- [x] 25 unit tests green; build green
+- [ ] Live smoke test in ST: install, `/ow-add`, verify book creation + WI fields +
+      activation + mode gating + branch inheritance
+- [ ] Settings drawer UI (deferred; slash commands carry M0)
 - [ ] Measure whether provider prefix caching makes request packing redundant on the live
       path (defer to M1.5 — tuning, not blocking)
 

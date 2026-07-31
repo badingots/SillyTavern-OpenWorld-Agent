@@ -1,0 +1,14 @@
+{
+    "display_name": "OpenWorld Agent",
+    "loading_order": 100,
+    "requires": [],
+    "optional": [],
+    "js": "dist/index.js",
+    "author": "badingots",
+    "version": "0.1.0",
+    "minimum_client_version": "1.18.0",
+    "hooks": {
+        "disable": "openworldOnDisable"
+    },
+    "homePage": "https://github.com/badingots/SillyTavern-OpenWorld-Agent"
+}
