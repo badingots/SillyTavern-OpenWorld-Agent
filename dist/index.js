@@ -608,6 +608,26 @@ function recordProjection(entity, kind, uid, content) {
   entity.projHash = contentHash(content);
   entity.state = "promoted";
 }
+function isSpecificKey(alias) {
+  const trimmed = alias.trim();
+  if (trimmed.length < 2) return false;
+  return /[A-Z0-9]/.test(trimmed);
+}
+function selectKeys(canonical, aliases, max = 6) {
+  const keys = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const candidate of [canonical, ...aliases]) {
+    const trimmed = candidate.trim();
+    if (!trimmed) continue;
+    const norm = trimmed.toLowerCase();
+    if (seen.has(norm)) continue;
+    if (trimmed !== canonical.trim() && !isSpecificKey(trimmed)) continue;
+    seen.add(norm);
+    keys.push(trimmed);
+    if (keys.length >= max) break;
+  }
+  return keys;
+}
 const SALIENCE_RANK$1 = { incidental: 0, notable: 1, central: 2 };
 const normalize$1 = (s) => s.toLowerCase().replace(/\s+/g, " ").trim();
 function groupObservations(observations, fallbackAnchor) {
@@ -746,7 +766,7 @@ function runCandidacy(input) {
           kind: entity.kind,
           uid: entity.entryRef.uid,
           label: entity.canonical,
-          keys: [entity.canonical, ...entity.aliases].slice(0, 6),
+          keys: selectKeys(entity.canonical, entity.aliases),
           core: {},
           chronicle: fresh
         })
@@ -787,7 +807,7 @@ function runCandidacy(input) {
         kind: target.kind,
         uid: null,
         label: target.canonical,
-        keys: [target.canonical, ...target.aliases].slice(0, 6),
+        keys: selectKeys(target.canonical, target.aliases),
         core: target.blurb ? { Role: target.blurb } : {},
         chronicle: group.facts.map((f) => `${f.anchor} ${f.text}`)
       })

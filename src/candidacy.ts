@@ -2,6 +2,7 @@ import { proposalId } from './ids.js';
 import { AMBIGUOUS_AT, digitTwins, resolveEntity, tokenContainment, trigramJaccard } from './identity.js';
 import { newFacts } from './jaccard.js';
 import { addAlias } from './registry.js';
+import { selectKeys } from './wikeys.js';
 import type {
     CandidacySettings, EntityKind, ExtractedEntity, Ledger, MsgRef,
     Proposal, ProposalPayload, RegistryEntity, Salience,
@@ -224,7 +225,7 @@ export function runCandidacy(input: CandidacyInput): CandidacyResult {
                     kind: entity.kind,
                     uid: entity.entryRef.uid,
                     label: entity.canonical,
-                    keys: [entity.canonical, ...entity.aliases].slice(0, 6),
+                    keys: selectKeys(entity.canonical, entity.aliases),
                     core: {},
                     chronicle: fresh,
                 }),
@@ -269,7 +270,7 @@ export function runCandidacy(input: CandidacyInput): CandidacyResult {
                 kind: target.kind,
                 uid: null,
                 label: target.canonical,
-                keys: [target.canonical, ...target.aliases].slice(0, 6),
+                keys: selectKeys(target.canonical, target.aliases),
                 core: target.blurb ? { Role: target.blurb } : {},
                 chronicle: group.facts.map((f) => `${f.anchor} ${f.text}`),
             }),

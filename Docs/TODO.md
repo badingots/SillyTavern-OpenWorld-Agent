@@ -106,8 +106,13 @@
       evidence counts mirror the story), world auto-minted on first write,
       Merle Foss approved → HarrowIsland_Characters::0 with [CORE]+anchored
       chronicle, book auto-activated
-- [ ] Key-quality heuristic needed: Duke's keys included "the dog"/"old Lab" —
-      generic descriptor triggers will over-fire (M4-ish, with roster work)
+- [x] Key-quality heuristic, minimal version (2026-08-01, wikeys.ts): aliases with
+      no capital/digit are generic descriptors and never become WI keys (they stay
+      registry aliases for identity). Live on Harrow: Duke lost "the dog"/"the old
+      dog", Colwell House lost "the house", the captain lost "sea captain", Harrow
+      Island lost "the island". Honest limit: capitalized breed forms ("old Lab")
+      survive — the full frequency-aware treatment stays M4 roster work. Existing
+      approved entries keep their old keys until their next approved update re-folds.
 - [ ] Chronicle facts sometimes present-tense despite prompt rule 5 — minor
       extraction drift, revisit with prompt tuning
 - [ ] Edit-before-approve (decidedPayload path exists and is folded/tested;
