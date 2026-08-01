@@ -343,6 +343,8 @@ A pure reducer over **the open chat's observations plus the registry** — not o
 
 `rejected` and `blacklisted` are different intents and must not share a state: rejecting a proposal says "not this, not now" (the entity may earn another shot after more mentions); the **Never propose this** button says "stop asking" and is permanent until the user clears it in the registry UI.
 
+**Kind reconciliation** (probe follow-up): extraction runs occasionally disagree about an entity's kind (the bodega flickered between location and event in the probe). The rule is structural, not a vote: an entity's `kind` is fixed when the registry entry is created (majority across that run's mentions), and every later proposal for a resolved entity uses `entity.kind` — so once a human approves a create, the approved kind governs all updates, and a stray later observation calling Duke a location can't flip him. Changing a kind after promotion is a manual registry operation, not something drift can do.
+
 **This is the whole salience mechanism, and it's a config block.** No LLM call, no research problem. Because approval is a click and rejection is a click, precision/recall is a UX knob the user tunes to taste. That's the point of the inbox: it converts an unsolved judgment problem into a tuning problem.
 
 ### Stage 3 — Inbox (human)

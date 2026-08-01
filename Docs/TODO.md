@@ -25,13 +25,13 @@
       100% validity, 94% recall, 0% central→incidental, $0.0012/msg. Caveat: corpus was
       semi-cooperative (trk blocks); add one bare-prose chat to the regression corpus later.
 - [x] Player-character policy → default-exclude, prompt + candidacy enforcement (Architecture §5 Stage 1)
-- [ ] Probe follow-ups to fold into Architecture/M1: OOC-message exclusion rule,
-      kind-reconciliation rule (first human-approved kind wins), within-extraction dedup
+- [x] Probe follow-ups folded in: OOC exclusion (M1, inclusion.ts), within-extraction
+      dedup (M1, postprocess.ts), kind reconciliation (structural — entity.kind fixed at
+      creation, updates always use it; now stated explicitly in Architecture §5 Stage 2)
 - [ ] **Freeze the hint grammar** (v1 spec, ~an hour) — unblocks updating the card-generator
       skill in parallel with extension work
-- [ ] **Pick the stack** — bundled TS (WREC's Vite + sillytavern-utils-lib + vitest template)
-      vs. plain JS. Recommend WREC's shape: the fold/candidacy/identity reducers are pure
-      functions that deserve unit tests from day one
+- [x] **Pick the stack** → bundled TS (Vite + vitest + zod, WREC's shape), decided at M0;
+      the pure-reducer test suite (86 and counting) has justified it
 - [x] **M0 API spikes** → answered from ST 1.18.0 source ([Research/ST-API-Spikes.md](Research/ST-API-Spikes.md)):
       branch copies metadata ✅; rename = copy+delete (ST does the same) ✅;
       activation = reconciled global selection (§12 amended) ⚠; manifest hooks ✅ but
@@ -74,8 +74,8 @@
 - [x] Commands: /ow-profile /ow-extract /ow-auto /ow-stop
 - [x] Live-verified on Harrow Island (15/15 extracted, 0 errors, resumed
       across a reload mid-run — P2 resumability observed live)
-- [ ] Dev-loop gotcha: browser may serve a cached extension module after deploy;
-      hard-reload (or bump manifest version) before judging behavior
+- [x] Dev-loop gotcha (cached module after deploy) → recorded in [CLAUDE.md](../CLAUDE.md)
+      with the rest of the deploy-loop traps
 - [ ] Extraction records now live in the Harrow chat's message extras (real data,
       harmless; delete via /ow-dump inspection or leave as M2 test input)
 - [x] M2 next: candidacy reducer + inbox; /ow-why alongside the reducer
