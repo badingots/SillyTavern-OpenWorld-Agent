@@ -53,7 +53,11 @@
       read a nonexistent context property (now reads the `#world_info` DOM, the surface
       `/world` itself manipulates), `loadWorldInfo` returns a dummy for missing books
       (existence now checked against the file list). Double-module-eval guard added.
-- [ ] Branch-inheritance live check (verified in ST source; not yet exercised live)
+- [x] Branch-inheritance live check (2026-08-01, ST 1.18.0 `/branch-create` on the
+      Harrow chat): the branch inherited the binding (worldId + mode), the copied
+      message kept its observation record, and the journal traveled — chat_metadata
+      copies wholesale, exactly as §7.1 assumes. Guards fired correctly on the
+      branch open. Branch deleted after the check.
 - [ ] Settings drawer UI (deferred; slash commands carry M0/M1)
 - [ ] Test leftovers in ST data: world `w_d3p2pz2s` ("Maggie2"), `Maggie2_Characters`
       book, one extra Maggie chat (2026-07-31@10h42) — delete at leisure
