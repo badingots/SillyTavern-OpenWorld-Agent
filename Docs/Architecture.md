@@ -298,6 +298,9 @@ Backfill is also what makes §7.5's "attach an existing chat to a world" genuine
 
 ### Stage 1b — Structured hints (optional; cooperative cards only)
 
+> **Grammar frozen:** the v1 contract lives in [HintGrammar.md](HintGrammar.md)
+> (2026-08-01). The sketches below predate the freeze; the spec wins.
+
 **The rule: hints are an accelerator, never a requirement.** Extraction must work on a card that has never heard of this extension. Everything below is a fast path that degrades to Stage 1 when absent.
 
 A cooperative card — e.g. one produced by a scenario-card generator updated to emit them — can tag entities inline:
@@ -817,12 +820,12 @@ Policy block in §5 Stage 3. Two things it forced:
 
 Extraction assumes nothing about the card. Structured hints are an optional fast path (§5 Stage 1b), potentially emitted by a companion scenario-card generator.
 
-Sub-decisions still open, none blocking:
+Sub-decisions, updated at the grammar freeze (2026-08-01, [HintGrammar.md](HintGrammar.md)):
 
-- **Publish the hint grammar early, implement the parser late.** The contract is what the card generator needs in order to be updated in parallel; the parser itself is a small, late milestone. Getting the grammar wrong after cards exist in the wild is the expensive mistake.
-- Whether the card generator ships as a separate tool, a bundled preset, or just documentation.
-- Whether cooperative cards carry a marker in their card data via ST's `writeExtensionField()` (V2-spec extension fields) — e.g. `extensions.openworld = { hints: "1" }` — so the extension can detect a cooperative card and its grammar version instead of inferring from prose.
-- Whether to attempt stable entity tags (the §6-collapsing stretch goal) or restrict hints to `kind` + aliases, which is the reliably obtainable part.
+- ~~Publish the hint grammar early, implement the parser late.~~ **Done** — v1 frozen; the parser remains M6.
+- Whether the card generator ships as a separate tool, a bundled preset, or just documentation — still open, doesn't block anything.
+- ~~Cooperative-card marker~~ **Resolved**: `extensions.openworld = { hints: "1" }` via V2 extension fields; informative, not load-bearing (spec §5).
+- ~~Stable entity tags vs. kind+aliases only~~ **Resolved**: v1 carries kind + name + aliases; stable ids and `::` containment are *reserved syntax* (spec §6), so the stretch goal needs no v2.
 
 ---
 

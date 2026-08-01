@@ -28,8 +28,10 @@
 - [x] Probe follow-ups folded in: OOC exclusion (M1, inclusion.ts), within-extraction
       dedup (M1, postprocess.ts), kind reconciliation (structural — entity.kind fixed at
       creation, updates always use it; now stated explicitly in Architecture §5 Stage 2)
-- [ ] **Freeze the hint grammar** (v1 spec, ~an hour) — unblocks updating the card-generator
-      skill in parallel with extension work
+- [x] **Freeze the hint grammar** → [HintGrammar.md](HintGrammar.md) (v1, 2026-08-01):
+      kind + name + aliases; stable ids and `::` reserved; lenient parser rules
+      normative for M6; card marker `extensions.openworld.hints`. The card-generator
+      skill can now be updated against a stable contract.
 - [x] **Pick the stack** → bundled TS (Vite + vitest + zod, WREC's shape), decided at M0;
       the pure-reducer test suite (86 and counting) has justified it
 - [x] **M0 API spikes** → answered from ST 1.18.0 source ([Research/ST-API-Spikes.md](Research/ST-API-Spikes.md)):
