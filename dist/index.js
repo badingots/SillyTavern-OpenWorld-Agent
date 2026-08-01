@@ -1468,7 +1468,7 @@ async function startBackfill(journal, queue) {
   if (poll) clearInterval(poll);
   poll = setInterval(() => {
     if (queue.size === 0) void finishBackfill(journal).catch((e) => error("backfill finalize failed", e));
-  }, 1e3);
+  }, 2e3);
   return `backfilling ${estimate.work.length} message(s)`;
 }
 async function finishBackfill(journal) {
@@ -5798,7 +5798,10 @@ function makeQueue(journal) {
     },
     () => {
       refreshAll();
-      if (isBackfillActive()) return;
+      if (isBackfillActive()) {
+        void finishBackfill(journal).catch((e) => error("backfill finalize failed", e));
+        return;
+      }
       if (candidacyTimer) clearTimeout(candidacyTimer);
       candidacyTimer = setTimeout(() => {
         void runCandidacyPipeline(journal).catch((e) => error("candidacy after batch failed", e));

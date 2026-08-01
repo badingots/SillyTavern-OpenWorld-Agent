@@ -179,11 +179,19 @@
       attributed and recorded; candidacy ran once at finish → "The Bunny
       Cruise" proposed (ev 2); world minted w_oklin81k prefix "Maggie3"
       (prefix dedup vs Maggie/Maggie2 confirmed)
-- [ ] Live artifacts of the verify run (real data, harmless): world w_oklin81k
-      "Maggie"/Maggie3 bound to the 07-24@13h13 chat, 4 observation records,
-      1 pending proposal — keep or delete at leisure
-- [ ] Not yet exercised live: /ow-stop mid-backfill and multi-pack runs
-      (unit-covered; first long-chat backfill will exercise both)
+- [ ] Live artifacts of the verify runs (real data, harmless — keep or delete at
+      leisure): world w_oklin81k "Maggie"/Maggie3 (07-24@13h13 chat, 4 records,
+      1 proposal); world w_pu053vib "The Super"/TheSuper (fully backfilled 70/70,
+      12 entities, 12 pending proposals); world w_wf60vsn5 "Dana"/Dana (Branch #1,
+      55 records, 7 entities, 7 pending proposals, 38 messages unextracted)
+- [x] Multi-pack + /ow-stop exercised live (2026-08-01), and it caught a real bug:
+      **hidden-tab timer throttling delayed the poll-only finalize by minutes** —
+      finalize now fires from the queue's onIdle (timer-free, from the last pack's
+      completion; poll demoted to 2s fallback). Verified: The Super, 70/70 in 14
+      packed requests, zero JSON fallbacks across both runs; Dana Branch #1
+      backfill stopped mid-run → finalize 2s after stop, honest partial summary
+      (55/93, 38 remaining), ONE candidacy pass, re-estimate showed exactly the
+      38 leftovers (P2 free resume confirmed)
 - [ ] Progress display is start/finish echoes only — a real progress bar is a
       settings-drawer-era nicety
 

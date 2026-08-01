@@ -1,5 +1,5 @@
 import { syncBookActivation } from './activation.js';
-import { cancelBackfill, isBackfillActive } from './backfill.js';
+import { cancelBackfill, finishBackfill, isBackfillActive } from './backfill.js';
 import { getBinding, getMode } from './binding.js';
 import { refreshAll, refreshMessage } from './display.js';
 import { extractPack } from './extract.js';
@@ -37,9 +37,13 @@ export function makeQueue(journal: Journal): ExtractionQueue {
         },
         () => {
             refreshAll();
-            // §5 Backfill: collect observations only; candidacy runs once when
-            // the backfill controller declares the run finished.
-            if (isBackfillActive()) return;
+            // §5 Backfill: collect observations only; the run's ONE candidacy
+            // pass fires here, from the last pack's completion — timer-free,
+            // so hidden-tab throttling can't delay it (backfill.ts).
+            if (isBackfillActive()) {
+                void finishBackfill(journal).catch((e) => logError('backfill finalize failed', e));
+                return;
+            }
             // §9: candidacy runs after each extraction batch — debounced so a
             // trickle of late results produces one run, not five.
             if (candidacyTimer) clearTimeout(candidacyTimer);

@@ -85,14 +85,21 @@ export async function startBackfill(journal: Journal, queue: ExtractionQueue): P
     journal.record('backfill_started', { work: estimate.work.length, packs: estimate.packs.length, added, estTokens: estimate.tokens });
     st.echoSystem(`Backfill started: ${estimate.work.length} message(s) in ${estimate.packs.length} request(s), newest first. /ow-stop to end early.`);
 
+    // Fallback only: the primary finalize trigger is the queue's onIdle
+    // callback (events.ts), which fires from the last pack's completion with
+    // no timer involved — hidden-tab timer throttling delayed a poll-only
+    // finalize by minutes in testing (2026-08-01). The poll survives as a
+    // belt-and-braces sweep for any path that empties the queue without an
+    // onIdle (e.g. /ow-stop with nothing in flight).
     if (poll) clearInterval(poll);
     poll = setInterval(() => {
         if (queue.size === 0) void finishBackfill(journal).catch((e) => logError('backfill finalize failed', e));
-    }, 1000);
+    }, 2000);
     return `backfilling ${estimate.work.length} message(s)`;
 }
 
-async function finishBackfill(journal: Journal): Promise<void> {
+/** Idempotent: the first caller (onIdle or the fallback poll) wins. */
+export async function finishBackfill(journal: Journal): Promise<void> {
     if (!active) return;
     active = false;
     if (poll) { clearInterval(poll); poll = null; }
