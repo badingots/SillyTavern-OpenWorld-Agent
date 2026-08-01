@@ -25,6 +25,31 @@ export function renderContent(core: Record<string, string>, chronicle: string[])
     return parts.join('\n');
 }
 
+/**
+ * Inverse of renderContent — parse entry content back into core + chronicle
+ * (external-edit capture, §5 Stage 4). Lenient: a malformed core line falls
+ * through to the chronicle rather than being lost; text is never dropped.
+ */
+export function parseContent(content: string): { core: Record<string, string>; chronicle: string[] } {
+    const core: Record<string, string> = {};
+    const chronicle: string[] = [];
+    let inCore = false;
+    for (const raw of content.split('\n')) {
+        const line = raw.trim();
+        if (line === '[CORE]') { inCore = true; continue; }
+        if (line === '[/CORE]') { inCore = false; continue; }
+        if (!line) continue;
+        if (inCore) {
+            const m = line.match(/^([^:]+):\s*(.*)$/);
+            if (m) core[m[1]!.trim()] = m[2]!;
+            else chronicle.push(line);
+        } else {
+            chronicle.push(line);
+        }
+    }
+    return { core, chronicle };
+}
+
 /** Next free uid in an ST-format entries map. */
 export function nextUid(entries: Record<string, { uid?: number }>): number {
     let max = -1;

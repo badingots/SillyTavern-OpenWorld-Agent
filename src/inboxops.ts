@@ -1,10 +1,13 @@
 import { syncBookActivation } from './activation.js';
 import { getMode } from './binding.js';
-import { renderContent, writeEntry } from './books.js';
+import { parseContent, renderContent, writeEntry } from './books.js';
 import { foldEntity } from './fold.js';
+import { contentHash } from './hash.js';
+import { proposalId } from './ids.js';
 import type { Journal } from './journal.js';
 import { saveLedger } from './ledger.js';
 import { mergeEntities } from './registry.js';
+import { scheduleRosterUpdate } from './roster.js';
 import { getSettings } from './settings.js';
 import * as st from './st.js';
 import { bookNameFor } from './sandbox.js';
@@ -20,6 +23,44 @@ export interface OpResult { ok: boolean; message: string }
 
 function pendingProposal(ledger: Ledger, pid: string): Proposal | null {
     return ledger.inbox.find((p) => p.pid === pid && p.status === 'pending') ?? null;
+}
+
+/**
+ * Read-before-write reconciliation (§5 Stage 4): if the entry on disk no
+ * longer matches projHash, the user (or another tool) edited it. The edit is
+ * CAPTURED as an auto-approved external-edit proposal — recorded, never asked
+ * about, never overwritten — dated `beforeMs` so it folds ahead of whatever
+ * decision triggered this check. Mutates the ledger; the caller's save
+ * persists it.
+ */
+async function captureExternalEdit(ledger: Ledger, entity: RegistryEntity, prefix: string, beforeMs: number, journal: Journal): Promise<void> {
+    if (!entity.entryRef || !entity.projHash) return;
+    const book = bookNameFor(prefix, entity.entryRef.kind);
+    const data = await st.loadBook(book);
+    const entry = data?.entries?.[String(entity.entryRef.uid)];
+    if (!entry || typeof entry.content !== 'string') return; // gone = nothing to preserve
+    if (contentHash(entry.content) === entity.projHash) return;
+
+    const { core, chronicle } = parseContent(entry.content);
+    ledger.inbox.push({
+        pid: proposalId(),
+        kind: 'external-edit',
+        entityId: entity.id,
+        status: 'auto-approved', // the user already made this change — record, don't ask (§5)
+        evidence: [],
+        trigger: null,
+        payload: {
+            kind: entity.entryRef.kind,
+            uid: entity.entryRef.uid,
+            label: entity.canonical,
+            keys: Array.isArray(entry.key) ? entry.key.slice(0, 6) : [],
+            core,
+            chronicle,
+        },
+        decidedAt: beforeMs,
+        decidedPayload: null,
+    });
+    journal.record('external_edit_captured', { entityId: entity.id, book, uid: entity.entryRef.uid });
 }
 
 export async function approveProposal(ledger: Ledger, pid: string, journal: Journal): Promise<OpResult> {
@@ -69,6 +110,8 @@ export async function approveProposal(ledger: Ledger, pid: string, journal: Jour
                 journal.record('entry_removed', { entityId: entity.id, book, uid: loserEntry.uid });
             }
         }
+        // Hand edits to the survivor's entry are captured before the re-fold (§5 Stage 4).
+        await captureExternalEdit(ledger, survivor, prefix, (proposal.decidedAt ?? Date.now()) - 1, journal);
         // Re-fold the survivor: repointed decided content lands in its entry.
         const merged = foldEntity(ledger, survivor.id);
         if (merged) {
@@ -79,21 +122,26 @@ export async function approveProposal(ledger: Ledger, pid: string, journal: Jour
                 survivor.entryRef = { kind: merged.kind, uid: outcome.uid };
                 survivor.projHash = outcome.contentHash;
                 survivor.state = 'promoted';
+                if (merged.core['Role']) survivor.blurb = merged.core['Role'];
             } else {
                 journal.record('book_write_failed', { pid, book: outcome.book });
             }
         }
         const done = await saveLedger(ledger);
         if (!done.ok) journal.record('ledger_save_failed', { stage: 'merge_projection', pid });
+        scheduleRosterUpdate(ledger.worldId, journal); // §12: debounced, once per session
         return { ok: true, message: `${entity.canonical} merged into ${survivor.canonical}` };
     }
 
     // …then fold and write the book.
+    const prefix = getSettings().worlds[ledger.worldId]?.prefix;
+    if (!prefix) return { ok: false, message: 'world missing from index' };
+    // Hand edits fold in FIRST (dated just before this decision), so the new
+    // approval applies on top of the user's version, never over it (§5 Stage 4).
+    await captureExternalEdit(ledger, entity, prefix, (proposal.decidedAt ?? Date.now()) - 1, journal);
     const folded = foldEntity(ledger, entity.id);
     if (!folded) return { ok: false, message: 'fold produced nothing (no create approved yet?)' };
     folded.uid = entity.entryRef?.uid ?? null;
-    const prefix = getSettings().worlds[ledger.worldId]?.prefix;
-    if (!prefix) return { ok: false, message: 'world missing from index' };
 
     const outcome = await writeEntry(prefix, folded);
     if (!outcome.ok || outcome.uid === null) {
@@ -104,10 +152,14 @@ export async function approveProposal(ledger: Ledger, pid: string, journal: Jour
     entity.entryRef = { kind: folded.kind, uid: outcome.uid };
     entity.projHash = outcome.contentHash;
     entity.state = 'promoted';
+    // §12: the roster tag is registry.blurb, seeded from core.Role — an edit
+    // at approval (decidedPayload) flows through to the roster here.
+    if (folded.core['Role']) entity.blurb = folded.core['Role'];
     const final = await saveLedger(ledger);
     if (!final.ok) journal.record('ledger_save_failed', { stage: 'approve_projection', pid });
     journal.record('commit_applied', { pid, entityId: entity.id, book: outcome.book, uid: outcome.uid });
     await syncBookActivation(journal); // a first-of-kind approve creates the book — activate it
+    scheduleRosterUpdate(ledger.worldId, journal); // §12: debounced, once per session
     return { ok: true, message: `${entity.canonical} → ${outcome.book}::${outcome.uid}` };
 }
 
@@ -169,6 +221,10 @@ export async function revertProposal(ledger: Ledger, pid: string, journal: Journ
 
     const prefix = getSettings().worlds[ledger.worldId]?.prefix;
     if (!prefix) return { ok: false, message: 'world missing from index' };
+    // Capture hand edits before re-folding — a hand-edited entry survives the
+    // revert (the capture is decided history now), it is never clobbered or
+    // deleted out from under the user (§5 Stage 4).
+    await captureExternalEdit(ledger, entity, prefix, Date.now(), journal);
     const folded = foldEntity(ledger, entity.id);
 
     if (!folded) {
@@ -186,6 +242,7 @@ export async function revertProposal(ledger: Ledger, pid: string, journal: Journ
         entity.state = 'candidate';
         await saveLedger(ledger);
         journal.record('entry_removed', { entityId: entity.id });
+        scheduleRosterUpdate(ledger.worldId, journal); // demotion changes the roster
         return { ok: true, message: `${entity.canonical}: entry removed, back to candidate` };
     }
 
@@ -196,6 +253,7 @@ export async function revertProposal(ledger: Ledger, pid: string, journal: Journ
         entity.projHash = outcome.contentHash;
         await saveLedger(ledger);
         journal.record('entry_refolded', { entityId: entity.id, uid: outcome.uid });
+        scheduleRosterUpdate(ledger.worldId, journal);
         return { ok: true, message: `${entity.canonical}: re-folded without this proposal` };
     }
     return { ok: false, message: `re-fold write failed (${outcome.book})` };

@@ -74,6 +74,8 @@ export interface Ledger {
     rev: number;
     registry: Record<string, RegistryEntity>;
     inbox: Proposal[];
+    /** UID of the roster entry in {prefix}_World, once written (§12). */
+    rosterUid?: number | null;
 }
 
 /** Per-chat binding — the ONLY per-chat state (§4.3). */

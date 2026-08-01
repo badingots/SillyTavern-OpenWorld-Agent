@@ -21,6 +21,7 @@ const WI_DEFAULTS = {
   faction: { constant: false, position: 1, depth: 4, order: 100, probability: 100, selective: true, scanRecursion: true, preventRecursion: false },
   event: { constant: false, position: 1, depth: 4, order: 90, probability: 100, selective: true, scanRecursion: false, preventRecursion: false }
 };
+const WI_ROSTER = { constant: true, position: 1, depth: 4, order: 60, probability: 100, selective: false, scanRecursion: false, preventRecursion: true };
 const ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 function randomId(len = 8) {
   const bytes = new Uint8Array(len);
@@ -922,6 +923,31 @@ function renderContent(core, chronicle) {
   for (const line of chronicle) parts.push(line);
   return parts.join("\n");
 }
+function parseContent(content) {
+  const core = {};
+  const chronicle = [];
+  let inCore = false;
+  for (const raw of content.split("\n")) {
+    const line = raw.trim();
+    if (line === "[CORE]") {
+      inCore = true;
+      continue;
+    }
+    if (line === "[/CORE]") {
+      inCore = false;
+      continue;
+    }
+    if (!line) continue;
+    if (inCore) {
+      const m = line.match(/^([^:]+):\s*(.*)$/);
+      if (m) core[m[1].trim()] = m[2];
+      else chronicle.push(line);
+    } else {
+      chronicle.push(line);
+    }
+  }
+  return { core, chronicle };
+}
 function nextUid(entries) {
   let max = -1;
   for (const [key, entry] of Object.entries(entries)) {
@@ -1032,8 +1058,93 @@ function foldEntity(ledger2, entityId2) {
   }
   return base;
 }
+const ROSTER_LABEL = "World Roster (OpenWorld)";
+const DEBOUNCE_MS = 4e3;
+function rosterContent(ledger2) {
+  const promoted = Object.values(ledger2.registry).filter((e) => e.state === "promoted");
+  if (!promoted.length) return null;
+  const items = promoted.map((e) => e.blurb ? `${e.canonical} (${e.blurb})` : e.canonical);
+  return `Known to this world: ${items.join(" · ")}`;
+}
+async function updateRoster(ledger2, journal) {
+  const prefix = getSettings().worlds[ledger2.worldId]?.prefix;
+  if (!prefix) return;
+  const book = worldBookName(prefix);
+  const content = rosterContent(ledger2);
+  const existingBooks = await bookNames();
+  const bookExists = existingBooks.includes(book);
+  if (content === null && !bookExists) return;
+  let data = await loadBook(book);
+  if (!data || typeof data !== "object" || !data.entries) data = { entries: {} };
+  if (content === null) {
+    if (ledger2.rosterUid != null && data.entries[String(ledger2.rosterUid)]) {
+      delete data.entries[String(ledger2.rosterUid)];
+      await saveBook(book, data);
+    }
+    ledger2.rosterUid = null;
+    await saveLedger(ledger2);
+    journal.record("roster_removed", { book });
+    return;
+  }
+  const uid = ledger2.rosterUid ?? nextUid(data.entries);
+  const existing = data.entries[String(uid)];
+  if (existing) {
+    if (existing.content === content) return;
+    existing.content = content;
+    existing.comment = ROSTER_LABEL;
+  } else {
+    data.entries[String(uid)] = buildEntry(uid, ROSTER_LABEL, [], content, WI_ROSTER);
+  }
+  await saveBook(book, data);
+  if (ledger2.rosterUid !== uid) {
+    ledger2.rosterUid = uid;
+    await saveLedger(ledger2);
+  }
+  journal.record("roster_updated", { book, uid, entities: content.split("·").length });
+  if (!bookExists) await syncBookActivation(journal);
+}
+let timer = null;
+function scheduleRosterUpdate(worldId2, journal) {
+  if (timer) clearTimeout(timer);
+  timer = setTimeout(() => {
+    timer = null;
+    void (async () => {
+      const ledger2 = await loadLedger(worldId2);
+      if (ledger2) await updateRoster(ledger2, journal);
+    })().catch((e) => error("roster update failed", e));
+  }, DEBOUNCE_MS);
+}
 function pendingProposal(ledger2, pid) {
   return ledger2.inbox.find((p) => p.pid === pid && p.status === "pending") ?? null;
+}
+async function captureExternalEdit(ledger2, entity, prefix, beforeMs, journal) {
+  if (!entity.entryRef || !entity.projHash) return;
+  const book = bookNameFor(prefix, entity.entryRef.kind);
+  const data = await loadBook(book);
+  const entry = data?.entries?.[String(entity.entryRef.uid)];
+  if (!entry || typeof entry.content !== "string") return;
+  if (contentHash(entry.content) === entity.projHash) return;
+  const { core, chronicle } = parseContent(entry.content);
+  ledger2.inbox.push({
+    pid: proposalId(),
+    kind: "external-edit",
+    entityId: entity.id,
+    status: "auto-approved",
+    // the user already made this change — record, don't ask (§5)
+    evidence: [],
+    trigger: null,
+    payload: {
+      kind: entity.entryRef.kind,
+      uid: entity.entryRef.uid,
+      label: entity.canonical,
+      keys: Array.isArray(entry.key) ? entry.key.slice(0, 6) : [],
+      core,
+      chronicle
+    },
+    decidedAt: beforeMs,
+    decidedPayload: null
+  });
+  journal.record("external_edit_captured", { entityId: entity.id, book, uid: entity.entryRef.uid });
 }
 async function approveProposal(ledger2, pid, journal) {
   if (getMode() !== "on") return { ok: false, message: `blocked: mode is ${getMode()}` };
@@ -1076,6 +1187,7 @@ async function approveProposal(ledger2, pid, journal) {
         journal.record("entry_removed", { entityId: entity.id, book, uid: loserEntry.uid });
       }
     }
+    await captureExternalEdit(ledger2, survivor, prefix2, (proposal.decidedAt ?? Date.now()) - 1, journal);
     const merged = foldEntity(ledger2, survivor.id);
     if (merged) {
       merged.uid = survivor.entryRef?.uid ?? null;
@@ -1085,19 +1197,22 @@ async function approveProposal(ledger2, pid, journal) {
         survivor.entryRef = { kind: merged.kind, uid: outcome2.uid };
         survivor.projHash = outcome2.contentHash;
         survivor.state = "promoted";
+        if (merged.core["Role"]) survivor.blurb = merged.core["Role"];
       } else {
         journal.record("book_write_failed", { pid, book: outcome2.book });
       }
     }
     const done = await saveLedger(ledger2);
     if (!done.ok) journal.record("ledger_save_failed", { stage: "merge_projection", pid });
+    scheduleRosterUpdate(ledger2.worldId, journal);
     return { ok: true, message: `${entity.canonical} merged into ${survivor.canonical}` };
   }
+  const prefix = getSettings().worlds[ledger2.worldId]?.prefix;
+  if (!prefix) return { ok: false, message: "world missing from index" };
+  await captureExternalEdit(ledger2, entity, prefix, (proposal.decidedAt ?? Date.now()) - 1, journal);
   const folded = foldEntity(ledger2, entity.id);
   if (!folded) return { ok: false, message: "fold produced nothing (no create approved yet?)" };
   folded.uid = entity.entryRef?.uid ?? null;
-  const prefix = getSettings().worlds[ledger2.worldId]?.prefix;
-  if (!prefix) return { ok: false, message: "world missing from index" };
   const outcome = await writeEntry(prefix, folded);
   if (!outcome.ok || outcome.uid === null) {
     journal.record("book_write_failed", { pid, book: outcome.book });
@@ -1106,10 +1221,12 @@ async function approveProposal(ledger2, pid, journal) {
   entity.entryRef = { kind: folded.kind, uid: outcome.uid };
   entity.projHash = outcome.contentHash;
   entity.state = "promoted";
+  if (folded.core["Role"]) entity.blurb = folded.core["Role"];
   const final = await saveLedger(ledger2);
   if (!final.ok) journal.record("ledger_save_failed", { stage: "approve_projection", pid });
   journal.record("commit_applied", { pid, entityId: entity.id, book: outcome.book, uid: outcome.uid });
   await syncBookActivation(journal);
+  scheduleRosterUpdate(ledger2.worldId, journal);
   return { ok: true, message: `${entity.canonical} → ${outcome.book}::${outcome.uid}` };
 }
 async function rejectProposal(ledger2, pid, journal) {
@@ -1159,6 +1276,7 @@ async function revertProposal(ledger2, pid, journal) {
   journal.record("proposal_reverted", { pid, entityId: entity.id });
   const prefix = getSettings().worlds[ledger2.worldId]?.prefix;
   if (!prefix) return { ok: false, message: "world missing from index" };
+  await captureExternalEdit(ledger2, entity, prefix, Date.now(), journal);
   const folded = foldEntity(ledger2, entity.id);
   if (!folded) {
     if (entity.entryRef) {
@@ -1174,6 +1292,7 @@ async function revertProposal(ledger2, pid, journal) {
     entity.state = "candidate";
     await saveLedger(ledger2);
     journal.record("entry_removed", { entityId: entity.id });
+    scheduleRosterUpdate(ledger2.worldId, journal);
     return { ok: true, message: `${entity.canonical}: entry removed, back to candidate` };
   }
   folded.uid = entity.entryRef?.uid ?? null;
@@ -1183,6 +1302,7 @@ async function revertProposal(ledger2, pid, journal) {
     entity.projHash = outcome.contentHash;
     await saveLedger(ledger2);
     journal.record("entry_refolded", { entityId: entity.id, uid: outcome.uid });
+    scheduleRosterUpdate(ledger2.worldId, journal);
     return { ok: true, message: `${entity.canonical}: re-folded without this proposal` };
   }
   return { ok: false, message: `re-fold write failed (${outcome.book})` };

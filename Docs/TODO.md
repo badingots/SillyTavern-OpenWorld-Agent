@@ -200,5 +200,40 @@
 - [ ] Progress display is start/finish echoes only — a real progress bar is a
       settings-drawer-era nicety
 
+## M4 — Roster + external-edit capture (functionally complete, 2026-08-01)
+
+(Chronicle appends with dedup already landed in M2's fold — M4's real scope
+was the roster, external-edit capture, and stating [CORE] protection.)
+
+- [x] Roster (§12, roster.ts): one constant entry in `{prefix}_World`,
+      regenerated from the registry — promoted entities only, tags from
+      registry.blurb, DEBOUNCED per approval session (4s). Live-verified on
+      The Super: two approvals → ONE roster_updated; book created lazily and
+      auto-activated; content "Known to this world: … (blurb) · …"
+- [x] Blurb sync: approve writes folded core.Role back to registry.blurb, so
+      a decidedPayload edit at approval flows through to the roster
+- [x] External-edit capture (§5 Stage 4, read-before-write projHash check in
+      approve/revert/merge): mismatched entries are parsed (parseContent, the
+      lenient inverse of renderContent) and filed as auto-approved
+      external-edit proposals dated to fold BEFORE the triggering decision —
+      approvals apply on top of hand edits, never over them. A hand-edited
+      entry also survives revert-to-nothing (the capture is decided history,
+      so the fold can't come up empty). Live-verified: native-editor-path edit
+      to Valentina Reyes captured; revert preserved the edited Role and the
+      user's added line
+- [x] [CORE] protection is mechanical through the fold (compact replaces
+      chronicle only; update touches core via targeted field sets) — now
+      pinned by explicit tests
+- [x] 100 tests green
+- [ ] Known limit (found live): an edit made SERVER-SIDE (external tool
+      writing the book file/API directly) is invisible to capture until ST's
+      client world-info cache refreshes — the native editor path, which is
+      what users actually do, writes through the cache and is captured. Note
+      for the future reconcile pass (§13.2)
+- [ ] M5 motivation observed live: Valentina's chronicle is 70+ lines after a
+      70-message backfill (near-duplicate facts galore) — compaction is next
+- [ ] The Super test world artifacts updated: Margot Hale + Valentina Reyes
+      promoted, roster live, one external-edit capture in history
+
 Deferred by design: inbox UI wireframe (sketch during M2), i18n, README.
 
