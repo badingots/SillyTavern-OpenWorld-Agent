@@ -70,6 +70,14 @@ export function playerNames(): string[] {
     return [...names];
 }
 
+/** Cooperative-card marker (HintGrammar §5): grammar version string, or null. */
+export function cardHintVersion(): string | null {
+    const c = ctx();
+    const character = c.characters?.[c.characterId];
+    const version = character?.data?.extensions?.openworld?.hints;
+    return typeof version === 'string' && version ? version : null;
+}
+
 // ---------- connection profiles / LLM ----------
 export interface ConnectionProfile { id: string; name?: string }
 

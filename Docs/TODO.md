@@ -260,5 +260,31 @@ was the roster, external-edit capture, and stating [CORE] protection.)
 - [ ] Compaction uses the extraction connection profile; a separate cheap-model
       profile knob is a settings-drawer-era option
 
+## M6 — Hints (functionally complete, 2026-08-01)
+
+- [x] hints.ts: deterministic parser implementing the frozen v1 contract
+      (HintGrammar.md §4 leniency rules are the tests: unknown kind / empty
+      name / unclosed = ordinary prose; duplicate tags union; #id and ::
+      reserved syntax tolerated)
+- [x] Extraction seeding (§5 Stage 1b): NARRATOR TAGS block appended to the
+      single-message prompt; the packed path skips the prompt block but the
+      CODE-enforced merge applies on both paths — hint kind/aliases win,
+      missed entities added factless (recall), salience floor notable, player
+      backstop applies to hints too
+- [x] Display stripping: tags removed from rendered .mes_text via text-node
+      walk (messageFormatter.addHook absent in ST 1.18.0 — spikes #4; becomes
+      an afterMarkdown hook when it ships); message.mes retains tags as the
+      parse source
+- [x] /ow-status shows "Cooperative card: hint grammar vN" when the V2 card
+      marker (extensions.openworld.hints) is present
+- [x] 121 tests green
+- [x] Live-verified (synthetic hinted narrator message): journal hinted:2;
+      Ezra Pitch [character] got exactly the tagged aliases (the harbormaster,
+      old Ezra), Grismold Landing [location] likewise; DOM read clean with
+      tags gone while mes kept them. Synthetic world (Maggie4) + test chat
+      fully cleaned up afterward
+- [ ] Cooperative-card marker not yet exercised live (needs a card that sets
+      the V2 extension field — the card-generator skill update produces one)
+
 Deferred by design: inbox UI wireframe (sketch during M2), i18n, README.
 

@@ -155,6 +155,7 @@ export function registerCommands(journal: Journal, queue: ExtractionQueue): void
                 `World: ${index.displayName} (${binding.worldId}) · prefix "${index.prefix}" · rev ${ledger.rev}`,
                 `Mode: ${binding.mode}`,
                 `Registry: ${entities.length} entities (${entities.filter((e) => e.state === 'promoted').length} promoted) · inbox: ${ledger.inbox.length}`,
+                ...(st.cardHintVersion() ? [`Cooperative card: hint grammar v${st.cardHintVersion()}`] : []),
             ].join('\n');
             st.echoSystem(text);
             return text;

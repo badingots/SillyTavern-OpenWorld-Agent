@@ -1,3 +1,4 @@
+import { hasHints, stripHints } from './hints.js';
 import { getRecord } from './msgdata.js';
 import * as st from './st.js';
 import type { ObservationRecord, StMessage } from './types.js';
@@ -36,7 +37,27 @@ export function badgeText(record: ObservationRecord): { text: string; error: boo
     return { text: `🌐 ${names.join(' · ')}${more}`, error: false };
 }
 
+/**
+ * Display stripping (HintGrammar §4): tags vanish from the RENDERED message
+ * only; message.mes keeps them as the parse source. This walks text nodes
+ * because `messageFormatter.addHook` is absent from ST 1.18.0 (spikes #4) —
+ * when the hook ships, this becomes an afterMarkdown formatter instead.
+ */
+function stripHintsInDom(index: number, message: StMessage): void {
+    if (!hasHints(message.mes)) return;
+    const el = document.querySelector(`div.mes[mesid="${index}"] .mes_text`);
+    if (!el) return;
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    const nodes: Text[] = [];
+    while (walker.nextNode()) nodes.push(walker.currentNode as Text);
+    for (const node of nodes) {
+        const stripped = stripHints(node.nodeValue ?? '');
+        if (stripped !== node.nodeValue) node.nodeValue = stripped;
+    }
+}
+
 export function refreshMessage(index: number, message: StMessage): void {
+    stripHintsInDom(index, message);
     const mes = document.querySelector(`div.mes[mesid="${index}"] .mes_block`);
     if (!mes) return;
     let badge = mes.querySelector(`.${BADGE_CLASS}`);

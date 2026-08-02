@@ -124,6 +124,12 @@ function playerNames() {
   names.add("{{user}}");
   return [...names];
 }
+function cardHintVersion() {
+  const c = ctx();
+  const character = c.characters?.[c.characterId];
+  const version2 = character?.data?.extensions?.openworld?.hints;
+  return typeof version2 === "string" && version2 ? version2 : null;
+}
 function connectionProfiles() {
   return ctx().extensionSettings?.connectionManager?.profiles ?? [];
 }
@@ -526,9 +532,9 @@ function jaccardSimilarity(a, b) {
 }
 function newFacts(candidates, existingLines, threshold = 0.6) {
   return candidates.filter((fact) => {
-    const norm = fact.trim();
-    if (norm.length < 8) return false;
-    return !existingLines.some((line) => jaccardSimilarity(norm, line) >= threshold);
+    const norm2 = fact.trim();
+    if (norm2.length < 8) return false;
+    return !existingLines.some((line) => jaccardSimilarity(norm2, line) >= threshold);
   });
 }
 function contentHash(text) {
@@ -570,18 +576,18 @@ function findByName(ledger2, name) {
 function addAlias(entity, alias) {
   const cleaned = alias.trim();
   if (!cleaned) return;
-  const norm = normalize$2(cleaned);
-  if (normalize$2(entity.canonical) === norm) return;
-  if (entity.aliases.some((a) => normalize$2(a) === norm)) return;
+  const norm2 = normalize$2(cleaned);
+  if (normalize$2(entity.canonical) === norm2) return;
+  if (entity.aliases.some((a) => normalize$2(a) === norm2)) return;
   entity.aliases.push(cleaned);
 }
 function dedupeAliases(canonical, aliases) {
   const out = [];
   const seen = /* @__PURE__ */ new Set([normalize$2(canonical)]);
   for (const a of aliases) {
-    const norm = normalize$2(a);
-    if (!norm || seen.has(norm)) continue;
-    seen.add(norm);
+    const norm2 = normalize$2(a);
+    if (!norm2 || seen.has(norm2)) continue;
+    seen.add(norm2);
     out.push(a.trim());
   }
   return out;
@@ -626,10 +632,10 @@ function selectKeys(canonical, aliases, max = 6) {
   for (const candidate of [canonical, ...aliases]) {
     const trimmed = candidate.trim();
     if (!trimmed) continue;
-    const norm = trimmed.toLowerCase();
-    if (seen.has(norm)) continue;
+    const norm2 = trimmed.toLowerCase();
+    if (seen.has(norm2)) continue;
     if (trimmed !== canonical.trim() && !isSpecificKey(trimmed)) continue;
-    seen.add(norm);
+    seen.add(norm2);
     keys.push(trimmed);
     if (keys.length >= max) break;
   }
@@ -687,10 +693,10 @@ function coalesceByIdentity(ledger2, groups) {
     if (resolution.entity) {
       target = out.find((r) => r.entity?.id === resolution.entity.id);
     } else {
-      const norm = names.map((n) => n.toLowerCase().replace(/\s+/g, " ").trim());
+      const norm2 = names.map((n) => n.toLowerCase().replace(/\s+/g, " ").trim());
       target = out.find((r) => !r.entity && kindOf(r.group) === kind && groupNames(r.group).some((h) => {
         const hn = h.toLowerCase().replace(/\s+/g, " ").trim();
-        return norm.includes(hn) || names.some((n) => tokenContainment(n, h));
+        return norm2.includes(hn) || names.some((n) => tokenContainment(n, h));
       }));
     }
     if (target) mergeGroupInto(target.group, group);
@@ -5707,6 +5713,90 @@ async function runCompaction(journal) {
   if (!save.ok) return "⚠ compaction ran but the ledger save failed (§13.3)";
   return `${proposed} compact proposal(s) filed (${flagged.length} entries over threshold) — review in /ow-inbox`;
 }
+const KIND_MAP = {
+  NPC: "character",
+  LOC: "location",
+  ITEM: "item",
+  FACTION: "faction",
+  EVENT: "event"
+};
+const HINT_RE = /\((NPC|LOC|ITEM|FACTION|EVENT)(#[A-Za-z0-9_-]{1,16})?\s*:\s*([^)]*)\)/gi;
+const HINT_TEST = /\((NPC|LOC|ITEM|FACTION|EVENT)(#[A-Za-z0-9_-]{1,16})?\s*:/i;
+const hasHints = (text) => HINT_TEST.test(text);
+const norm = (s) => s.toLowerCase().replace(/\s+/g, " ").trim();
+function parseHints(text) {
+  const out = [];
+  const byKey = /* @__PURE__ */ new Map();
+  for (const m of text.matchAll(HINT_RE)) {
+    const kind = KIND_MAP[m[1].toUpperCase()];
+    const segments = m[3].split("|").map((s) => s.trim());
+    const name = segments[0] ?? "";
+    if (!name) continue;
+    const aliases = [];
+    const seen = /* @__PURE__ */ new Set([norm(name)]);
+    for (const a of segments.slice(1)) {
+      if (!a || seen.has(norm(a))) continue;
+      seen.add(norm(a));
+      aliases.push(a);
+    }
+    const key = `${kind}|${norm(name)}`;
+    const existing = byKey.get(key);
+    if (existing) {
+      const have = /* @__PURE__ */ new Set([norm(existing.name), ...existing.aliases.map(norm)]);
+      for (const a of aliases) if (!have.has(norm(a))) {
+        existing.aliases.push(a);
+        have.add(norm(a));
+      }
+    } else {
+      const hint = { kind, name, aliases, id: m[2] ? m[2].slice(1) : null };
+      byKey.set(key, hint);
+      out.push(hint);
+    }
+  }
+  return out;
+}
+function stripHints(text) {
+  return text.replace(/ ?\((?:NPC|LOC|ITEM|FACTION|EVENT)(?:#[A-Za-z0-9_-]{1,16})?\s*:\s*[^)]*\)/gi, "").replace(/[ \t]+([.,;!?])/g, "$1").replace(/[ \t]{2,}/g, " ").replace(/[ \t]+$/gm, "");
+}
+function mergeHints(entities, hints, playerNames2) {
+  const player = new Set(playerNames2.map(norm).filter(Boolean));
+  const out = entities.map((e) => ({ ...e, aliases: [...e.aliases] }));
+  for (const hint of hints) {
+    if (player.has(norm(hint.name))) continue;
+    const hintNames = /* @__PURE__ */ new Set([norm(hint.name), ...hint.aliases.map(norm)]);
+    const target = out.find((e) => [e.name, ...e.aliases].some((n) => hintNames.has(norm(n))));
+    if (target) {
+      target.kind = hint.kind;
+      const have = /* @__PURE__ */ new Set([norm(target.name), ...target.aliases.map(norm)]);
+      for (const a of [hint.name, ...hint.aliases]) {
+        if (!have.has(norm(a)) && !player.has(norm(a))) {
+          target.aliases.push(a);
+          have.add(norm(a));
+        }
+      }
+      if (target.salience === "incidental") target.salience = "notable";
+    } else {
+      out.push({
+        kind: hint.kind,
+        name: hint.name,
+        aliases: hint.aliases.filter((a) => !player.has(norm(a))),
+        salience: "notable",
+        facts: [],
+        relations: []
+      });
+    }
+  }
+  return out;
+}
+function hintsBlock(hints) {
+  if (!hints.length) return "";
+  const lines = hints.map((h) => {
+    const aka = h.aliases.length ? ` (aka ${h.aliases.join(", ")})` : "";
+    return `- ${h.name} [${h.kind}]${aka}`;
+  });
+  return `NARRATOR TAGS (authoritative for kind and names; still extract the facts yourself):
+${lines.join("\n")}`;
+}
 const STYLE_ID = "openworld-style";
 const BADGE_CLASS = "ow-badge";
 function injectStyles() {
@@ -5732,7 +5822,20 @@ function badgeText(record) {
   const more = entities.length > names.length ? ` +${entities.length - names.length}` : "";
   return { text: `🌐 ${names.join(" · ")}${more}`, error: false };
 }
+function stripHintsInDom(index, message) {
+  if (!hasHints(message.mes)) return;
+  const el = document.querySelector(`div.mes[mesid="${index}"] .mes_text`);
+  if (!el) return;
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+  for (const node of nodes) {
+    const stripped = stripHints(node.nodeValue ?? "");
+    if (stripped !== node.nodeValue) node.nodeValue = stripped;
+  }
+}
 function refreshMessage(index, message) {
+  stripHintsInDom(index, message);
   const mes = document.querySelector(`div.mes[mesid="${index}"] .mes_block`);
   if (!mes) return;
   let badge = mes.querySelector(`.${BADGE_CLASS}`);
@@ -5991,7 +6094,10 @@ async function extractMessage(chat2, index, settings, ledger2, journal) {
   const prior = getRecord(message);
   const attempts = (prior?.error?.attempts ?? 0) + 1;
   const system = buildSystemPrompt(ledger2, playerNames());
-  const user = buildUserText(chat2, index, settings.contextWindow);
+  const hints = parseHints(message.mes);
+  const user = buildUserText(chat2, index, settings.contextWindow) + (hints.length ? `
+
+${hintsBlock(hints)}` : "");
   const baseMessages = [
     { role: "system", content: system },
     { role: "user", content: user }
@@ -6014,9 +6120,9 @@ async function extractMessage(chat2, index, settings, ledger2, journal) {
       );
       parsed = typeof raw === "object" ? ExtractionResponseSchema.parse(raw) : parseExtractionResponse(raw);
     }
-    const entities = postprocessEntities(parsed, playerNames());
+    const entities = mergeHints(postprocessEntities(parsed, playerNames()), hints, playerNames());
     record = { v: 1, owMsgId, hash, at: Date.now(), when: parsed.when, entities };
-    journal.record("extracted", { owMsgId, index, entities: entities.length, salience: entities.map((e) => e.salience) });
+    journal.record("extracted", { owMsgId, index, entities: entities.length, salience: entities.map((e) => e.salience), ...hints.length ? { hinted: hints.length } : {} });
   } catch (e) {
     const messageText = String(e?.message ?? e).slice(0, 200);
     record = {
@@ -6077,7 +6183,8 @@ async function extractPack(chat2, indices, settings, ledger2, journal) {
     const id = ids[n];
     const result = byId.get(id);
     if (!result) continue;
-    const entities = postprocessEntities(result, playerNames());
+    const hints = parseHints(message.mes);
+    const entities = mergeHints(postprocessEntities(result, playerNames()), hints, playerNames());
     const record = { v: 1, owMsgId: id, hash: hashes[n], at: Date.now(), when: result.when, entities };
     setRecord(message, record);
     journal.record("extracted", { owMsgId: id, index, entities: entities.length, packed: true });
@@ -6418,7 +6525,8 @@ ${result}`);
       const text = [
         `World: ${index.displayName} (${binding.worldId}) · prefix "${index.prefix}" · rev ${ledger2.rev}`,
         `Mode: ${binding.mode}`,
-        `Registry: ${entities.length} entities (${entities.filter((e) => e.state === "promoted").length} promoted) · inbox: ${ledger2.inbox.length}`
+        `Registry: ${entities.length} entities (${entities.filter((e) => e.state === "promoted").length} promoted) · inbox: ${ledger2.inbox.length}`,
+        ...cardHintVersion() ? [`Cooperative card: hint grammar v${cardHintVersion()}`] : []
       ].join("\n");
       echoSystem(text);
       return text;

@@ -1,3 +1,4 @@
+import { hintsBlock, mergeHints, parseHints } from './hints.js';
 import type { Journal } from './journal.js';
 import { debug } from './logger.js';
 import { ensureOwMsgId, getRecord, messageHash, setRecord } from './msgdata.js';
@@ -34,7 +35,10 @@ export async function extractMessage(
     const attempts = (prior?.error?.attempts ?? 0) + 1;
 
     const system = buildSystemPrompt(ledger, st.playerNames());
-    const user = buildUserText(chat, index, settings.contextWindow);
+    // §5 Stage 1b: hints seed the call; they don't replace it.
+    const hints = parseHints(message.mes);
+    const user = buildUserText(chat, index, settings.contextWindow)
+        + (hints.length ? `\n\n${hintsBlock(hints)}` : '');
     const baseMessages = [
         { role: 'system', content: system },
         { role: 'user', content: user },
@@ -67,9 +71,10 @@ export async function extractMessage(
                 : parseExtractionResponse(raw);
         }
 
-        const entities = postprocessEntities(parsed, st.playerNames());
+        // Merged result is the union (§5 1b): hint kind/aliases win, LLM facts fill the rest.
+        const entities = mergeHints(postprocessEntities(parsed, st.playerNames()), hints, st.playerNames());
         record = { v: 1, owMsgId, hash, at: Date.now(), when: parsed.when, entities };
-        journal.record('extracted', { owMsgId, index, entities: entities.length, salience: entities.map((e) => e.salience) });
+        journal.record('extracted', { owMsgId, index, entities: entities.length, salience: entities.map((e) => e.salience), ...(hints.length ? { hinted: hints.length } : {}) });
     } catch (e: any) {
         const messageText = String(e?.message ?? e).slice(0, 200);
         record = {
@@ -153,7 +158,11 @@ export async function extractPack(
         const id = ids[n]!;
         const result = byId.get(id);
         if (!result) continue; // unprocessed, NOT empty — next scan re-picks it
-        const entities = postprocessEntities(result, st.playerNames());
+        // Packed path skips prompt seeding but the code-enforced hint merge
+        // still applies — kind/aliases/recall/salience floor are guarantees,
+        // not prompt suggestions (§5 1b).
+        const hints = parseHints(message.mes);
+        const entities = mergeHints(postprocessEntities(result, st.playerNames()), hints, st.playerNames());
         const record: ObservationRecord = { v: 1, owMsgId: id, hash: hashes[n]!, at: Date.now(), when: result.when, entities };
         setRecord(message, record);
         journal.record('extracted', { owMsgId: id, index, entities: entities.length, packed: true });
