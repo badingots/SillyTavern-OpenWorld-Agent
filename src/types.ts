@@ -63,6 +63,12 @@ export interface Proposal {
     payload: ProposalPayload;
     decidedAt: number | null;
     decidedPayload: ProposalPayload | null;
+    /**
+     * compact only: the entry's projHash this compaction was computed against.
+     * Stale (entity.projHash moved on) → withdrawn on rebuild, refused at
+     * approve — a compact must never erase facts it has not seen (§11).
+     */
+    basisHash?: string | null;
 }
 
 export interface Ledger {
@@ -168,6 +174,13 @@ export interface BackfillSettings {
     timeDelayMs: number;
 }
 
+export interface CompactionSettings {
+    /** Flag entries above ~this many tokens (chars/4 estimate, §11). */
+    tokenThreshold: number;
+    /** Bound the LLM spend: compact at most N entries per /ow-compact run. */
+    maxPerRun: number;
+}
+
 export interface CandidacySettings {
     /** Promote after N distinct messages of evidence. */
     minEvidence: number;
@@ -187,6 +200,7 @@ export interface OwSettings {
     extraction: ExtractionSettings;
     backfill: BackfillSettings;
     candidacy: CandidacySettings;
+    compaction: CompactionSettings;
 }
 
 /** Minimal shape of an ST chat message that Layer 1 touches. */

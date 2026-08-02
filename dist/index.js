@@ -250,6 +250,11 @@ function defaultSettings() {
       centralAtOne: true,
       rejectCooldown: 5,
       maxInbox: 25
+    },
+    compaction: {
+      tokenThreshold: 300,
+      // §11 default
+      maxPerRun: 5
     }
   };
 }
@@ -272,7 +277,8 @@ function migrateSettings(raw) {
     ...current,
     extraction: { ...defaults.extraction, ...current.extraction ?? {} },
     backfill: { ...defaults.backfill, ...current.backfill ?? {} },
-    candidacy: { ...defaults.candidacy, ...current.candidacy ?? {} }
+    candidacy: { ...defaults.candidacy, ...current.candidacy ?? {} },
+    compaction: { ...defaults.compaction, ...current.compaction ?? {} }
   };
 }
 let cached$1 = null;
@@ -847,7 +853,7 @@ function runCandidacy(input) {
   if (drafts.length > kept.length) {
     tally["held_max_inbox"] = drafts.length - kept.length;
   }
-  const oldPending = ledger2.inbox.filter((p) => p.status === "pending");
+  const oldPending = ledger2.inbox.filter((p) => p.status === "pending" && p.kind !== "compact");
   const newPending = kept.map(({ proposal }) => {
     const prior = oldPending.find((p) => p.entityId === proposal.entityId && p.kind === proposal.kind);
     return prior ? { ...proposal, pid: prior.pid } : proposal;
@@ -910,7 +916,8 @@ function requireRegistry() {
 }
 function applyCandidacy(ledger2, result) {
   const decided = ledger2.inbox.filter((p) => p.status !== "pending");
-  ledger2.inbox = [...decided, ...result.pending];
+  const compacts = ledger2.inbox.filter((p) => p.status === "pending" && p.kind === "compact" && ledger2.registry[p.entityId]?.state === "promoted");
+  ledger2.inbox = [...decided, ...compacts, ...result.pending];
 }
 function renderContent(core, chronicle) {
   const parts = [];
@@ -1152,6 +1159,16 @@ async function approveProposal(ledger2, pid, journal) {
   if (!proposal) return { ok: false, message: "proposal not pending" };
   const entity = ledger2.registry[proposal.entityId];
   if (!entity) return { ok: false, message: "entity missing from registry" };
+  if (proposal.kind === "compact") {
+    const prefixC = getSettings().worlds[ledger2.worldId]?.prefix;
+    if (!prefixC || !entity.entryRef) return { ok: false, message: "entry missing — nothing to compact" };
+    const data = await loadBook(bookNameFor(prefixC, entity.entryRef.kind));
+    const current = data?.entries?.[String(entity.entryRef.uid)]?.content;
+    if (typeof current !== "string") return { ok: false, message: "entry missing — nothing to compact" };
+    if (contentHash(current) !== proposal.basisHash) {
+      return { ok: false, message: "entry changed since this compaction was computed — reject it and rerun /ow-compact" };
+    }
+  }
   let survivor = null;
   if (proposal.kind === "merge") {
     survivor = proposal.payload.mergeInto ? ledger2.registry[proposal.payload.mergeInto] ?? null : null;
@@ -1306,6 +1323,22 @@ async function revertProposal(ledger2, pid, journal) {
     return { ok: true, message: `${entity.canonical}: re-folded without this proposal` };
   }
   return { ok: false, message: `re-fold write failed (${outcome.book})` };
+}
+async function loadCompactDiffs(ledger2) {
+  const out = /* @__PURE__ */ new Map();
+  const prefix = getSettings().worlds[ledger2.worldId]?.prefix;
+  if (!prefix) return out;
+  const cache = /* @__PURE__ */ new Map();
+  for (const proposal of ledger2.inbox) {
+    if (proposal.kind !== "compact" || proposal.status !== "pending") continue;
+    const entity = ledger2.registry[proposal.entityId];
+    if (!entity?.entryRef) continue;
+    const book = bookNameFor(prefix, entity.entryRef.kind);
+    if (!cache.has(book)) cache.set(book, await loadBook(book));
+    const content = cache.get(book)?.entries?.[String(entity.entryRef.uid)]?.content;
+    if (typeof content === "string") out.set(proposal.pid, parseContent(content).chronicle);
+  }
+  return out;
 }
 async function loadEntryLines(ledger2) {
   const prefix = getSettings().worlds[ledger2.worldId]?.prefix;
@@ -1634,190 +1667,6 @@ function cancelBackfill(journal, reason) {
   }
   journal.record("backfill_cancelled", { reason });
 }
-const STYLE_ID = "openworld-style";
-const BADGE_CLASS = "ow-badge";
-function injectStyles() {
-  if (document.getElementById(STYLE_ID)) return;
-  const style = document.createElement("style");
-  style.id = STYLE_ID;
-  style.textContent = `
-.${BADGE_CLASS} { font-size: calc(var(--mainFontSize, 1rem) * 0.72); opacity: 0.55; margin-top: 4px; font-style: italic; }
-.${BADGE_CLASS}.ow-error { opacity: 0.8; color: var(--warning, #e57373); font-style: normal; }
-`;
-  document.head.appendChild(style);
-}
-function badgeText(record) {
-  if (record.error) {
-    return { text: `🌐 extraction failed (${record.error.attempts}): ${record.error.message}`, error: true };
-  }
-  if (record.skipped) {
-    return { text: `🌐 skipped: ${record.skipped}`, error: false };
-  }
-  const entities = record.entities ?? [];
-  if (!entities.length) return { text: "🌐 no entities", error: false };
-  const names = entities.slice(0, 4).map((e) => e.name);
-  const more = entities.length > names.length ? ` +${entities.length - names.length}` : "";
-  return { text: `🌐 ${names.join(" · ")}${more}`, error: false };
-}
-function refreshMessage(index, message) {
-  const mes = document.querySelector(`div.mes[mesid="${index}"] .mes_block`);
-  if (!mes) return;
-  let badge = mes.querySelector(`.${BADGE_CLASS}`);
-  const record = getRecord(message);
-  if (!record) {
-    badge?.remove();
-    return;
-  }
-  if (!badge) {
-    badge = document.createElement("div");
-    badge.className = BADGE_CLASS;
-    mes.appendChild(badge);
-  }
-  const { text, error: error2 } = badgeText(record);
-  badge.textContent = text;
-  badge.classList.toggle("ow-error", error2);
-}
-function refreshAll() {
-  const chat$1 = chat();
-  for (let i = 0; i < chat$1.length; i++) refreshMessage(i, chat$1[i]);
-}
-const PRONOUNS = /* @__PURE__ */ new Set(["he", "she", "they", "you", "it", "him", "her", "his", "hers", "them", "i", "me", "we", "us"]);
-const normalize = (s) => s.toLowerCase().replace(/\s+/g, " ").trim();
-function postprocessEntities(response, playerNames2) {
-  const playerSet = new Set(playerNames2.map(normalize).filter(Boolean));
-  const out = [];
-  const byName = /* @__PURE__ */ new Map();
-  for (const raw of response.entities) {
-    const name = raw.name.trim();
-    if (!name) continue;
-    if (playerSet.has(normalize(name))) continue;
-    const aliases = raw.aliases.map((a) => a.trim()).filter((a) => a && !PRONOUNS.has(normalize(a)) && normalize(a) !== normalize(name) && !playerSet.has(normalize(a))).slice(0, 8);
-    const entity = {
-      kind: raw.kind,
-      name,
-      aliases,
-      salience: raw.salience,
-      facts: raw.facts.map((f) => f.trim()).filter(Boolean).slice(0, 12),
-      relations: raw.relations.filter((r) => r.to.trim() && r.type.trim()).slice(0, 8)
-    };
-    const key = normalize(name);
-    let target = byName.get(key) ?? null;
-    if (!target) {
-      for (const existing of out) {
-        if (existing.aliases.some((a) => normalize(a) === key) || entity.aliases.some((a) => normalize(a) === normalize(existing.name))) {
-          target = existing;
-          break;
-        }
-      }
-    }
-    if (target) {
-      mergeInto(target, entity);
-    } else {
-      out.push(entity);
-      byName.set(key, entity);
-    }
-  }
-  return out;
-}
-const SALIENCE_RANK = { incidental: 0, notable: 1, central: 2 };
-function mergeInto(target, extra) {
-  const seen = /* @__PURE__ */ new Set([normalize(target.name), ...target.aliases.map(normalize)]);
-  for (const a of [extra.name, ...extra.aliases]) {
-    if (!seen.has(normalize(a))) {
-      target.aliases.push(a);
-      seen.add(normalize(a));
-    }
-  }
-  const facts = new Set(target.facts.map(normalize));
-  for (const f of extra.facts) if (!facts.has(normalize(f))) target.facts.push(f);
-  if (SALIENCE_RANK[extra.salience] > SALIENCE_RANK[target.salience]) target.salience = extra.salience;
-  target.relations.push(...extra.relations);
-}
-const EXTRACTION_RULES = `You are an entity extractor for a roleplay chat log. You will be given a TARGET message and a few CONTEXT messages that precede it.
-
-Your job: identify durable narrative entities in the TARGET message — characters, locations, items, factions, and events — and report them as structured JSON.
-
-RULES
-
-1. Extract from the TARGET message only. CONTEXT exists solely to resolve names and pronouns.
-2. Most messages introduce nothing worth recording. Returning an empty entities list is a normal, correct, and common output. Do not invent significance to have something to report.
-3. Record only facts that are stated or directly shown in the TARGET message. Never infer backstory, motives, or relationships that the text does not establish. An entry with fewer, certain facts is better than one with plausible guesses.
-4. Names: use the fullest form of the name available anywhere in TARGET or CONTEXT — and if the entity appears in KNOWN ENTITIES, use exactly that name. Put other referring expressions actually used in the text (nicknames, titles, descriptors, identifying labels like an apartment number) in aliases. Never list bare pronouns (he, she, they, you, it, him, her) as aliases — resolve them to the name and discard the pronoun.
-5. Facts: short, one clause each, past tense, concrete. No flavor commentary.
-6. Salience — assign per entity:
-   - central: named, and acts or is acted upon in a way that changes state (speaks with intent, makes a decision, is the subject of the scene), and plausibly recurs.
-   - notable: named, or specifically described with distinguishing detail, but passive in this message; or an unnamed entity clearly built to recur.
-   - incidental: generic, unnamed, scenery, or one-off props. Use sparingly; when in doubt between omitting and incidental, omit.
-7. The player character is NOT an entity. The PLAYER line names them — never create an entity for the player under any name, alias, or descriptor; resolve references to them and omit the entity. Record facts involving the player as relations on the OTHER entity.
-8. Events are only entities when they are discrete, referable happenings (a fire, a betrayal, a festival) — not routine actions.
-9. relations: only relationships the text establishes (owns, located_in, member_of, ally_of, enemy_of, family_of). Use the related entity's name as it appears.
-10. when: if the TARGET message states or clearly implies an in-world time, record it as written; otherwise null.`;
-const MAX_KNOWN_ENTITIES = 100;
-function knownEntitiesBlock(ledger2) {
-  if (!ledger2) return "";
-  const lines = [];
-  for (const e of Object.values(ledger2.registry)) {
-    if (e.state === "merged" || e.state === "blacklisted") continue;
-    const aka = e.aliases.length ? ` (aka ${e.aliases.join(", ")})` : "";
-    lines.push(`- ${e.canonical}${aka} [${e.kind}]`);
-    if (lines.length >= MAX_KNOWN_ENTITIES) break;
-  }
-  if (!lines.length) return "";
-  return `KNOWN ENTITIES (reuse these exact names when they appear):
-${lines.join("\n")}`;
-}
-function playerBlock(playerNames2) {
-  const names = playerNames2.filter(Boolean);
-  if (!names.length) return "";
-  return `PLAYER: The player character is ${names.join(" / ")}. Never create an entity for them (rule 7).`;
-}
-const formatMessage = (m) => `[${m.name ?? "?"}]: ${m.mes}`;
-function buildUserText(chat2, index, windowSize) {
-  const from = Math.max(0, index - windowSize);
-  const window = chat2.slice(from, index);
-  const parts = [];
-  if (window.length) {
-    parts.push(`CONTEXT (for resolving names and pronouns only):
-${window.map(formatMessage).join("\n\n")}`);
-  }
-  parts.push(`TARGET (extract entities from this message only):
-${formatMessage(chat2[index])}`);
-  return parts.join("\n\n");
-}
-function buildSystemPrompt(ledger2, playerNames2) {
-  return [EXTRACTION_RULES, playerBlock(playerNames2), knownEntitiesBlock(ledger2)].filter(Boolean).join("\n\n");
-}
-const JSON_FALLBACK_INSTRUCTION = `Respond with ONLY a JSON object, no prose, no code fences, matching exactly:
-{"when": string|null, "entities": [{"kind": "character|location|item|faction|event", "name": string, "aliases": string[], "salience": "incidental|notable|central", "facts": string[], "relations": [{"to": string, "type": string}]}]}`;
-const PACKED_ADDENDUM = `PACKED REQUEST: this request contains SEVERAL target messages, each marked "=== TARGET <id> ===". Apply all rules to each target independently — extract each target's entities from that target message only; everything above a target (context and earlier targets) may resolve its names and pronouns. Return one results element per target carrying its exact id. Include EVERY target id exactly once, even when its entities list is empty.`;
-function buildPackedSystemPrompt(ledger2, playerNames2) {
-  return [EXTRACTION_RULES, PACKED_ADDENDUM, playerBlock(playerNames2), knownEntitiesBlock(ledger2)].filter(Boolean).join("\n\n");
-}
-function buildPackedUserText(chat2, indices, ids, windowSize) {
-  const first = indices[0];
-  const last = indices[indices.length - 1];
-  const targetAt = /* @__PURE__ */ new Map();
-  indices.forEach((idx, n) => targetAt.set(idx, ids[n]));
-  const parts = [];
-  const from = Math.max(0, first - windowSize);
-  const lead = chat2.slice(from, first);
-  if (lead.length) {
-    parts.push(`CONTEXT (for resolving names and pronouns only):
-${lead.map(formatMessage).join("\n\n")}`);
-  }
-  for (let i = first; i <= last; i++) {
-    const message = chat2[i];
-    if (!message) continue;
-    const id = targetAt.get(i);
-    parts.push(id ? `=== TARGET ${id} ===
-${formatMessage(message)}` : `CONTEXT:
-${formatMessage(message)}`);
-  }
-  return parts.join("\n\n");
-}
-const PACKED_JSON_FALLBACK_INSTRUCTION = `Respond with ONLY a JSON object, no prose, no code fences, matching exactly:
-{"results": [{"id": string, "when": string|null, "entities": [{"kind": "character|location|item|faction|event", "name": string, "aliases": string[], "salience": "incidental|notable|central", "facts": string[], "relations": [{"to": string, "type": string}]}]}]}
-One results element per TARGET, carrying that target's exact id.`;
 var _a$1;
 function $constructor(name, initializer2, params) {
   function init2(inst, def) {
@@ -5729,6 +5578,319 @@ function refine(fn, _params = {}) {
 function superRefine(fn, params) {
   return /* @__PURE__ */ _superRefine(fn, params);
 }
+const estimateTokens = (text) => Math.round(text.length / 4);
+function redundancyGroups(lines, threshold = 0.5, stripTokens = []) {
+  const strip = new Set(stripTokens.map((t) => t.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "")).filter(Boolean));
+  const comparable = lines.map((l) => l.toLowerCase().replace(/\[[^\]]*\]/g, " ").split(/\s+/).filter((w) => w && !strip.has(w.replace(/[^\p{L}\p{N}]/gu, ""))).join(" "));
+  const groups = [];
+  for (let i = 0; i < lines.length; i++) {
+    const home = groups.find((g) => jaccardSimilarity(comparable[g[0]], comparable[i]) >= threshold);
+    if (home) home.push(i);
+    else groups.push([i]);
+  }
+  return groups.filter((g) => g.length > 1).map((g) => g.map((i) => lines[i]));
+}
+function validateCompaction(oldChronicle, newChronicle) {
+  if (newChronicle.length === 0) return { ok: false, reason: "empty result" };
+  if (newChronicle.length >= oldChronicle.length) return { ok: false, reason: "did not shrink" };
+  const oldChars = oldChronicle.join("\n").length;
+  const newChars = newChronicle.join("\n").length;
+  if (newChars >= oldChars) return { ok: false, reason: "longer than original" };
+  if (newChars < oldChars * 0.1) return { ok: false, reason: "suspiciously aggressive (<10% of original)" };
+  return { ok: true };
+}
+const COMPACTION_RULES = `You compress the chronicle of a roleplay lorebook entry. The chronicle is a list of timestamped fact lines about ONE entity.
+
+RULES
+1. Preserve every unique fact. Merge lines that restate the same fact; drop nothing that adds information.
+2. Keep the line format: each output line is "[time] fact". When merging lines from different times, keep the earliest time or use a range like "[t1 – t2]".
+3. NEAR-DUPLICATE GROUPS below were detected mechanically — each group should usually become one line. Lines not listed in any group are more likely unique; keep their content.
+4. Target 30–60% of the original line count. Concise, past tense, no commentary.
+5. Do not invent, embellish, or reinterpret. When unsure whether two lines are the same fact, keep both.`;
+const COMPACTION_JSON_SCHEMA = {
+  type: "object",
+  properties: { chronicle: { type: "array", items: { type: "string" } } },
+  required: ["chronicle"],
+  additionalProperties: false
+};
+const CompactionResponseSchema = object({ chronicle: array(string()) });
+function buildCompactionUserText(label, chronicle) {
+  const groups = redundancyGroups(chronicle, 0.5, label.split(/\s+/));
+  const parts = [`ENTITY: ${label}`, `CHRONICLE (${chronicle.length} lines):`, chronicle.join("\n")];
+  if (groups.length) {
+    parts.push(`NEAR-DUPLICATE GROUPS (detected mechanically; merge each into one line):`);
+    parts.push(groups.map((g, i) => `${i + 1}. ${g.map((l) => JSON.stringify(l)).join(" / ")}`).join("\n"));
+  }
+  return parts.join("\n\n");
+}
+function compactIsFresh(proposal, entity) {
+  if (!entity || entity.state !== "promoted" || !entity.projHash) return false;
+  return proposal.basisHash === entity.projHash;
+}
+async function runCompaction(journal) {
+  const mode = getMode();
+  if (mode !== "on") {
+    journal.record("guard_blocked", { guard: "chat_mode", mode, stage: "compact" });
+    return `blocked: mode is ${mode}`;
+  }
+  const settings = getSettings();
+  if (!settings.extraction.profileId) return "no connection profile set — /ow-profile <name>";
+  const binding = getBinding();
+  const ledger2 = binding?.worldId ? await loadLedger(binding.worldId) : null;
+  if (!ledger2) return "no world bound to this chat";
+  const prefix = settings.worlds[ledger2.worldId]?.prefix;
+  if (!prefix) return "world missing from index";
+  const flagged = [];
+  const bookCache = /* @__PURE__ */ new Map();
+  for (const entity of Object.values(ledger2.registry)) {
+    if (entity.state !== "promoted" || !entity.entryRef) continue;
+    const already = ledger2.inbox.some((p) => p.kind === "compact" && p.status === "pending" && p.entityId === entity.id && compactIsFresh(p, entity));
+    if (already) continue;
+    const book = bookNameFor(prefix, entity.entryRef.kind);
+    if (!bookCache.has(book)) bookCache.set(book, await loadBook(book));
+    const content = bookCache.get(book)?.entries?.[String(entity.entryRef.uid)]?.content;
+    if (typeof content !== "string") continue;
+    const tokens = estimateTokens(content);
+    if (tokens > settings.compaction.tokenThreshold) flagged.push({ entity, content, tokens });
+  }
+  flagged.sort((a, b) => b.tokens - a.tokens);
+  const targets = flagged.slice(0, settings.compaction.maxPerRun);
+  journal.record("compact_scan", { flagged: flagged.length, targeting: targets.length });
+  if (!targets.length) return `nothing to compact (threshold ~${settings.compaction.tokenThreshold} tokens)`;
+  let proposed = 0;
+  for (const { entity, content, tokens } of targets) {
+    const { chronicle } = parseContent(content);
+    const user = buildCompactionUserText(entity.canonical, chronicle);
+    let result = null;
+    try {
+      const raw = await sendCompletion(
+        settings.extraction.profileId,
+        [{ role: "system", content: COMPACTION_RULES }, { role: "user", content: user }],
+        4096,
+        { json_schema: { name: "compaction", strict: true, value: COMPACTION_JSON_SCHEMA } }
+      );
+      result = typeof raw === "object" ? CompactionResponseSchema.parse(raw) : CompactionResponseSchema.parse(JSON.parse(String(raw).trim().replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/, "")));
+    } catch (e) {
+      journal.record("compact_llm_failed", { entityId: entity.id, error: String(e?.message ?? e).slice(0, 160) });
+      continue;
+    }
+    const verdict = validateCompaction(chronicle, result.chronicle);
+    if (!verdict.ok) {
+      journal.record("compact_rejected_output", { entityId: entity.id, reason: verdict.reason });
+      continue;
+    }
+    ledger2.inbox.push({
+      pid: proposalId(),
+      kind: "compact",
+      entityId: entity.id,
+      status: "pending",
+      evidence: [],
+      trigger: null,
+      payload: {
+        kind: entity.entryRef.kind,
+        uid: entity.entryRef.uid,
+        label: entity.canonical,
+        keys: [],
+        core: {},
+        // compact NEVER touches core — the fold enforces it (§11)
+        chronicle: result.chronicle
+      },
+      decidedAt: null,
+      decidedPayload: null,
+      basisHash: contentHash(content)
+    });
+    proposed++;
+    journal.record("compact_proposed", { entityId: entity.id, from: chronicle.length, to: result.chronicle.length, tokens });
+    debug("compact proposed", { entity: entity.canonical, from: chronicle.length, to: result.chronicle.length });
+  }
+  const save = await saveLedger(ledger2);
+  if (!save.ok) return "⚠ compaction ran but the ledger save failed (§13.3)";
+  return `${proposed} compact proposal(s) filed (${flagged.length} entries over threshold) — review in /ow-inbox`;
+}
+const STYLE_ID = "openworld-style";
+const BADGE_CLASS = "ow-badge";
+function injectStyles() {
+  if (document.getElementById(STYLE_ID)) return;
+  const style = document.createElement("style");
+  style.id = STYLE_ID;
+  style.textContent = `
+.${BADGE_CLASS} { font-size: calc(var(--mainFontSize, 1rem) * 0.72); opacity: 0.55; margin-top: 4px; font-style: italic; }
+.${BADGE_CLASS}.ow-error { opacity: 0.8; color: var(--warning, #e57373); font-style: normal; }
+`;
+  document.head.appendChild(style);
+}
+function badgeText(record) {
+  if (record.error) {
+    return { text: `🌐 extraction failed (${record.error.attempts}): ${record.error.message}`, error: true };
+  }
+  if (record.skipped) {
+    return { text: `🌐 skipped: ${record.skipped}`, error: false };
+  }
+  const entities = record.entities ?? [];
+  if (!entities.length) return { text: "🌐 no entities", error: false };
+  const names = entities.slice(0, 4).map((e) => e.name);
+  const more = entities.length > names.length ? ` +${entities.length - names.length}` : "";
+  return { text: `🌐 ${names.join(" · ")}${more}`, error: false };
+}
+function refreshMessage(index, message) {
+  const mes = document.querySelector(`div.mes[mesid="${index}"] .mes_block`);
+  if (!mes) return;
+  let badge = mes.querySelector(`.${BADGE_CLASS}`);
+  const record = getRecord(message);
+  if (!record) {
+    badge?.remove();
+    return;
+  }
+  if (!badge) {
+    badge = document.createElement("div");
+    badge.className = BADGE_CLASS;
+    mes.appendChild(badge);
+  }
+  const { text, error: error2 } = badgeText(record);
+  badge.textContent = text;
+  badge.classList.toggle("ow-error", error2);
+}
+function refreshAll() {
+  const chat$1 = chat();
+  for (let i = 0; i < chat$1.length; i++) refreshMessage(i, chat$1[i]);
+}
+const PRONOUNS = /* @__PURE__ */ new Set(["he", "she", "they", "you", "it", "him", "her", "his", "hers", "them", "i", "me", "we", "us"]);
+const normalize = (s) => s.toLowerCase().replace(/\s+/g, " ").trim();
+function postprocessEntities(response, playerNames2) {
+  const playerSet = new Set(playerNames2.map(normalize).filter(Boolean));
+  const out = [];
+  const byName = /* @__PURE__ */ new Map();
+  for (const raw of response.entities) {
+    const name = raw.name.trim();
+    if (!name) continue;
+    if (playerSet.has(normalize(name))) continue;
+    const aliases = raw.aliases.map((a) => a.trim()).filter((a) => a && !PRONOUNS.has(normalize(a)) && normalize(a) !== normalize(name) && !playerSet.has(normalize(a))).slice(0, 8);
+    const entity = {
+      kind: raw.kind,
+      name,
+      aliases,
+      salience: raw.salience,
+      facts: raw.facts.map((f) => f.trim()).filter(Boolean).slice(0, 12),
+      relations: raw.relations.filter((r) => r.to.trim() && r.type.trim()).slice(0, 8)
+    };
+    const key = normalize(name);
+    let target = byName.get(key) ?? null;
+    if (!target) {
+      for (const existing of out) {
+        if (existing.aliases.some((a) => normalize(a) === key) || entity.aliases.some((a) => normalize(a) === normalize(existing.name))) {
+          target = existing;
+          break;
+        }
+      }
+    }
+    if (target) {
+      mergeInto(target, entity);
+    } else {
+      out.push(entity);
+      byName.set(key, entity);
+    }
+  }
+  return out;
+}
+const SALIENCE_RANK = { incidental: 0, notable: 1, central: 2 };
+function mergeInto(target, extra) {
+  const seen = /* @__PURE__ */ new Set([normalize(target.name), ...target.aliases.map(normalize)]);
+  for (const a of [extra.name, ...extra.aliases]) {
+    if (!seen.has(normalize(a))) {
+      target.aliases.push(a);
+      seen.add(normalize(a));
+    }
+  }
+  const facts = new Set(target.facts.map(normalize));
+  for (const f of extra.facts) if (!facts.has(normalize(f))) target.facts.push(f);
+  if (SALIENCE_RANK[extra.salience] > SALIENCE_RANK[target.salience]) target.salience = extra.salience;
+  target.relations.push(...extra.relations);
+}
+const EXTRACTION_RULES = `You are an entity extractor for a roleplay chat log. You will be given a TARGET message and a few CONTEXT messages that precede it.
+
+Your job: identify durable narrative entities in the TARGET message — characters, locations, items, factions, and events — and report them as structured JSON.
+
+RULES
+
+1. Extract from the TARGET message only. CONTEXT exists solely to resolve names and pronouns.
+2. Most messages introduce nothing worth recording. Returning an empty entities list is a normal, correct, and common output. Do not invent significance to have something to report.
+3. Record only facts that are stated or directly shown in the TARGET message. Never infer backstory, motives, or relationships that the text does not establish. An entry with fewer, certain facts is better than one with plausible guesses.
+4. Names: use the fullest form of the name available anywhere in TARGET or CONTEXT — and if the entity appears in KNOWN ENTITIES, use exactly that name. Put other referring expressions actually used in the text (nicknames, titles, descriptors, identifying labels like an apartment number) in aliases. Never list bare pronouns (he, she, they, you, it, him, her) as aliases — resolve them to the name and discard the pronoun.
+5. Facts: short, one clause each, past tense, concrete. No flavor commentary.
+6. Salience — assign per entity:
+   - central: named, and acts or is acted upon in a way that changes state (speaks with intent, makes a decision, is the subject of the scene), and plausibly recurs.
+   - notable: named, or specifically described with distinguishing detail, but passive in this message; or an unnamed entity clearly built to recur.
+   - incidental: generic, unnamed, scenery, or one-off props. Use sparingly; when in doubt between omitting and incidental, omit.
+7. The player character is NOT an entity. The PLAYER line names them — never create an entity for the player under any name, alias, or descriptor; resolve references to them and omit the entity. Record facts involving the player as relations on the OTHER entity.
+8. Events are only entities when they are discrete, referable happenings (a fire, a betrayal, a festival) — not routine actions.
+9. relations: only relationships the text establishes (owns, located_in, member_of, ally_of, enemy_of, family_of). Use the related entity's name as it appears.
+10. when: if the TARGET message states or clearly implies an in-world time, record it as written; otherwise null.`;
+const MAX_KNOWN_ENTITIES = 100;
+function knownEntitiesBlock(ledger2) {
+  if (!ledger2) return "";
+  const lines = [];
+  for (const e of Object.values(ledger2.registry)) {
+    if (e.state === "merged" || e.state === "blacklisted") continue;
+    const aka = e.aliases.length ? ` (aka ${e.aliases.join(", ")})` : "";
+    lines.push(`- ${e.canonical}${aka} [${e.kind}]`);
+    if (lines.length >= MAX_KNOWN_ENTITIES) break;
+  }
+  if (!lines.length) return "";
+  return `KNOWN ENTITIES (reuse these exact names when they appear):
+${lines.join("\n")}`;
+}
+function playerBlock(playerNames2) {
+  const names = playerNames2.filter(Boolean);
+  if (!names.length) return "";
+  return `PLAYER: The player character is ${names.join(" / ")}. Never create an entity for them (rule 7).`;
+}
+const formatMessage = (m) => `[${m.name ?? "?"}]: ${m.mes}`;
+function buildUserText(chat2, index, windowSize) {
+  const from = Math.max(0, index - windowSize);
+  const window = chat2.slice(from, index);
+  const parts = [];
+  if (window.length) {
+    parts.push(`CONTEXT (for resolving names and pronouns only):
+${window.map(formatMessage).join("\n\n")}`);
+  }
+  parts.push(`TARGET (extract entities from this message only):
+${formatMessage(chat2[index])}`);
+  return parts.join("\n\n");
+}
+function buildSystemPrompt(ledger2, playerNames2) {
+  return [EXTRACTION_RULES, playerBlock(playerNames2), knownEntitiesBlock(ledger2)].filter(Boolean).join("\n\n");
+}
+const JSON_FALLBACK_INSTRUCTION = `Respond with ONLY a JSON object, no prose, no code fences, matching exactly:
+{"when": string|null, "entities": [{"kind": "character|location|item|faction|event", "name": string, "aliases": string[], "salience": "incidental|notable|central", "facts": string[], "relations": [{"to": string, "type": string}]}]}`;
+const PACKED_ADDENDUM = `PACKED REQUEST: this request contains SEVERAL target messages, each marked "=== TARGET <id> ===". Apply all rules to each target independently — extract each target's entities from that target message only; everything above a target (context and earlier targets) may resolve its names and pronouns. Return one results element per target carrying its exact id. Include EVERY target id exactly once, even when its entities list is empty.`;
+function buildPackedSystemPrompt(ledger2, playerNames2) {
+  return [EXTRACTION_RULES, PACKED_ADDENDUM, playerBlock(playerNames2), knownEntitiesBlock(ledger2)].filter(Boolean).join("\n\n");
+}
+function buildPackedUserText(chat2, indices, ids, windowSize) {
+  const first = indices[0];
+  const last = indices[indices.length - 1];
+  const targetAt = /* @__PURE__ */ new Map();
+  indices.forEach((idx, n) => targetAt.set(idx, ids[n]));
+  const parts = [];
+  const from = Math.max(0, first - windowSize);
+  const lead = chat2.slice(from, first);
+  if (lead.length) {
+    parts.push(`CONTEXT (for resolving names and pronouns only):
+${lead.map(formatMessage).join("\n\n")}`);
+  }
+  for (let i = first; i <= last; i++) {
+    const message = chat2[i];
+    if (!message) continue;
+    const id = targetAt.get(i);
+    parts.push(id ? `=== TARGET ${id} ===
+${formatMessage(message)}` : `CONTEXT:
+${formatMessage(message)}`);
+  }
+  return parts.join("\n\n");
+}
+const PACKED_JSON_FALLBACK_INSTRUCTION = `Respond with ONLY a JSON object, no prose, no code fences, matching exactly:
+{"results": [{"id": string, "when": string|null, "entities": [{"kind": "character|location|item|faction|event", "name": string, "aliases": string[], "salience": "incidental|notable|central", "facts": string[], "relations": [{"to": string, "type": string}]}]}]}
+One results element per TARGET, carrying that target's exact id.`;
 const EntitiesSchema = array(object({
   kind: _enum(["character", "location", "item", "faction", "event"]),
   name: string().min(1),
@@ -6045,35 +6207,56 @@ async function guardedScan(trigger, journal, queue) {
   }
 }
 const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-function proposalCard(ledger2, p, zone) {
+function compactDiff(oldLines, newLines, cap = 5) {
+  const oldSet = new Set(oldLines);
+  const newSet = new Set(newLines);
+  const removed = oldLines.filter((l) => !newSet.has(l));
+  const added = newLines.filter((l) => !oldSet.has(l));
+  const side = (lines, sign, color) => {
+    const shown = lines.slice(0, cap).map((l) => `<div style="color:${color}">${sign} ${esc(l)}</div>`).join("");
+    const more = lines.length > cap ? `<div style="opacity:.5">… ${sign}${lines.length - cap} more</div>` : "";
+    return shown + more;
+  };
+  return `<div style="font-size:.8em; font-family:monospace; margin:4px 0">
+        <div style="opacity:.7">chronicle: ${oldLines.length} → ${newLines.length} lines</div>
+        ${side(removed, "−", "var(--warning,#c66)")}${side(added, "+", "var(--okGreen,#6a6)")}
+    </div>`;
+}
+function proposalCard(ledger2, p, zone, diffs) {
   const entity = ledger2.registry[p.entityId];
   const isMerge = p.kind === "merge";
+  const isCompact = p.kind === "compact";
   const name = isMerge ? p.payload.label : entity?.canonical ?? p.payload.label;
-  const chronicle = p.payload.chronicle.slice(0, 2).map((l) => `<div style="opacity:.75">· ${esc(l)}</div>`).join("");
-  const more = p.payload.chronicle.length > 2 ? `<div style="opacity:.5">… +${p.payload.chronicle.length - 2} more</div>` : "";
+  const oldLines = diffs.get(p.pid);
+  const body = isCompact && oldLines ? compactDiff(oldLines, p.payload.chronicle) : (() => {
+    const chronicle = p.payload.chronicle.slice(0, 2).map((l) => `<div style="opacity:.75">· ${esc(l)}</div>`).join("");
+    const more = p.payload.chronicle.length > 2 ? `<div style="opacity:.5">… +${p.payload.chronicle.length - 2} more</div>` : "";
+    return `<div style="font-size:.85em; margin:4px 0">${chronicle}${more}</div>`;
+  })();
   const buttons = zone === "pending" ? isMerge ? `<button class="menu_button" data-ow="approve" data-pid="${p.pid}">⇥ Merge</button>
-               <button class="menu_button" data-ow="reject" data-pid="${p.pid}" title="These are different entities — never ask again">✗ Keep separate</button>` : `<button class="menu_button" data-ow="approve" data-pid="${p.pid}">✓ Approve</button>
-               <button class="menu_button" data-ow="reject" data-pid="${p.pid}">✗ Reject</button>
-               <button class="menu_button" data-ow="blacklist" data-pid="${p.pid}" title="Never propose this entity again">🚫 Never</button>` : (p.status === "approved" || p.status === "auto-approved") && !isMerge ? `<button class="menu_button" data-ow="revert" data-pid="${p.pid}">↩ Revert</button>` : "";
+               <button class="menu_button" data-ow="reject" data-pid="${p.pid}" title="These are different entities — never ask again">✗ Keep separate</button>` : isCompact ? `<button class="menu_button" data-ow="approve" data-pid="${p.pid}">⇣ Compact</button>
+                   <button class="menu_button" data-ow="reject" data-pid="${p.pid}">✗ Keep as is</button>` : `<button class="menu_button" data-ow="approve" data-pid="${p.pid}">✓ Approve</button>
+                   <button class="menu_button" data-ow="reject" data-pid="${p.pid}">✗ Reject</button>
+                   <button class="menu_button" data-ow="blacklist" data-pid="${p.pid}" title="Never propose this entity again">🚫 Never</button>` : (p.status === "approved" || p.status === "auto-approved") && !isMerge ? `<button class="menu_button" data-ow="revert" data-pid="${p.pid}">↩ Revert</button>` : "";
   const statusTag = zone === "recent" ? ` <small style="opacity:.6">[${p.status}]</small>` : "";
   const keysLine = p.payload.keys.length ? `<div style="font-size:.85em; margin:4px 0">keys: ${esc(p.payload.keys.join(", "))}</div>` : "";
   return `<div style="border:1px solid var(--SmartThemeBorderColor,#444); border-radius:6px; padding:8px 10px; margin:6px 0">
         <div><b>${esc(name)}</b> <small>[${p.payload.kind}] ${p.kind}${statusTag} · evidence: ${p.evidence.length} msg(s)</small></div>
         ${keysLine}
         ${Object.entries(p.payload.core).map(([k, v]) => `<div style="font-size:.85em">${esc(k)}: ${esc(v)}</div>`).join("")}
-        <div style="font-size:.85em; margin:4px 0">${chronicle}${more}</div>
+        ${body}
         <div style="display:flex; gap:6px; margin-top:6px">${buttons}</div>
     </div>`;
 }
-function render(ledger2) {
+function render(ledger2, diffs) {
   const pending = ledger2.inbox.filter((p) => p.status === "pending");
   const recent = ledger2.inbox.filter((p) => p.status !== "pending").sort((a, b) => (b.decidedAt ?? 0) - (a.decidedAt ?? 0)).slice(0, 10);
   return `<div style="text-align:left; max-height:70vh; overflow-y:auto">
         <h3>OpenWorld Inbox — ${esc(ledger2.displayName)}</h3>
         <h4>Needs decision (${pending.length})</h4>
-        ${pending.map((p) => proposalCard(ledger2, p, "pending")).join("") || '<p style="opacity:.6">Nothing pending. Chat a while, or /ow-extract then /ow-candidacy.</p>'}
+        ${pending.map((p) => proposalCard(ledger2, p, "pending", diffs)).join("") || '<p style="opacity:.6">Nothing pending. Chat a while, or /ow-extract then /ow-candidacy.</p>'}
         <h4>Recently decided</h4>
-        ${recent.map((p) => proposalCard(ledger2, p, "recent")).join("") || '<p style="opacity:.6">No history yet.</p>'}
+        ${recent.map((p) => proposalCard(ledger2, p, "recent", diffs)).join("") || '<p style="opacity:.6">No history yet.</p>'}
     </div>`;
 }
 async function openInbox(journal) {
@@ -6081,7 +6264,7 @@ async function openInbox(journal) {
   const ledger2 = binding?.worldId ? await loadLedger(binding.worldId) : null;
   if (!ledger2) return "No world bound to this chat yet — nothing to review.";
   const container = document.createElement("div");
-  container.innerHTML = render(ledger2);
+  container.innerHTML = render(ledger2, await loadCompactDiffs(ledger2));
   container.addEventListener("click", (ev) => {
     const btn = ev.target.closest("[data-ow]");
     if (!btn) return;
@@ -6096,7 +6279,7 @@ async function openInbox(journal) {
       const result = await op(fresh, pid, journal);
       toast(result.ok ? "success" : "error", result.message);
       const reloaded = binding?.worldId ? await loadLedger(binding.worldId) : null;
-      if (reloaded) container.innerHTML = render(reloaded);
+      if (reloaded) container.innerHTML = render(reloaded, await loadCompactDiffs(reloaded));
     })();
   });
   const c = ctx();
@@ -6162,6 +6345,15 @@ ${lines.join("\n")}` : "No connection profiles exist — create one in Connectio
       journal.record("queue_stopped", { dropped });
       toast("info", `Dropped ${dropped} queued extraction(s).`);
       return String(dropped);
+    }
+  });
+  registerCommand({
+    name: "ow-compact",
+    help: "OpenWorld: find bloated entries (§11) and file compact proposals with diffs into the inbox. Costs one LLM call per flagged entry.",
+    callback: async () => {
+      const result = await runCompaction(journal);
+      echoSystem(`Compaction: ${result}`);
+      return result;
     }
   });
   registerCommand({

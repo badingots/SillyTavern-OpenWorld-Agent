@@ -70,6 +70,19 @@ export async function approveProposal(ledger: Ledger, pid: string, journal: Jour
     const entity = ledger.registry[proposal.entityId];
     if (!entity) return { ok: false, message: 'entity missing from registry' };
 
+    // A compact must still match the entry it was computed against (§11) —
+    // approving a stale one would erase facts the compression never saw.
+    if (proposal.kind === 'compact') {
+        const prefixC = getSettings().worlds[ledger.worldId]?.prefix;
+        if (!prefixC || !entity.entryRef) return { ok: false, message: 'entry missing — nothing to compact' };
+        const data = await st.loadBook(bookNameFor(prefixC, entity.entryRef.kind));
+        const current = data?.entries?.[String(entity.entryRef.uid)]?.content;
+        if (typeof current !== 'string') return { ok: false, message: 'entry missing — nothing to compact' };
+        if (contentHash(current) !== proposal.basisHash) {
+            return { ok: false, message: 'entry changed since this compaction was computed — reject it and rerun /ow-compact' };
+        }
+    }
+
     // Merge target must be valid BEFORE we record any intent.
     let survivor: RegistryEntity | null = null;
     if (proposal.kind === 'merge') {
@@ -257,6 +270,24 @@ export async function revertProposal(ledger: Ledger, pid: string, journal: Journ
         return { ok: true, message: `${entity.canonical}: re-folded without this proposal` };
     }
     return { ok: false, message: `re-fold write failed (${outcome.book})` };
+}
+
+/** Old chronicle per pending compact pid — the inbox diff's "before" side (§11). */
+export async function loadCompactDiffs(ledger: Ledger): Promise<Map<string, string[]>> {
+    const out = new Map<string, string[]>();
+    const prefix = getSettings().worlds[ledger.worldId]?.prefix;
+    if (!prefix) return out;
+    const cache = new Map<string, any>();
+    for (const proposal of ledger.inbox) {
+        if (proposal.kind !== 'compact' || proposal.status !== 'pending') continue;
+        const entity = ledger.registry[proposal.entityId];
+        if (!entity?.entryRef) continue;
+        const book = bookNameFor(prefix, entity.entryRef.kind);
+        if (!cache.has(book)) cache.set(book, await st.loadBook(book));
+        const content: string | undefined = cache.get(book)?.entries?.[String(entity.entryRef.uid)]?.content;
+        if (typeof content === 'string') out.set(proposal.pid, parseContent(content).chronicle);
+    }
+    return out;
 }
 
 /** Current entry content lines per promoted entity — candidacy's update-detection input. */

@@ -34,6 +34,10 @@ export function defaultSettings(): OwSettings {
             rejectCooldown: 5,
             maxInbox: 25,
         },
+        compaction: {
+            tokenThreshold: 300, // §11 default
+            maxPerRun: 5,
+        },
     };
 }
 
@@ -67,6 +71,7 @@ export function migrateSettings(raw: Record<string, any> | undefined): OwSetting
         extraction: { ...defaults.extraction, ...(current.extraction ?? {}) },
         backfill: { ...defaults.backfill, ...(current.backfill ?? {}) },
         candidacy: { ...defaults.candidacy, ...(current.candidacy ?? {}) },
+        compaction: { ...defaults.compaction, ...(current.compaction ?? {}) },
     } as OwSettings;
 }
 

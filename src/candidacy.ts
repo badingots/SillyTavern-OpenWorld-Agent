@@ -315,8 +315,10 @@ export function runCandidacy(input: CandidacyInput): CandidacyResult {
         tally['held_max_inbox'] = drafts.length - kept.length;
     }
 
-    // Carry over pids for stable identity where the same entity+kind was already pending.
-    const oldPending = ledger.inbox.filter((p) => p.status === 'pending');
+    // Carry over pids for stable identity where the same entity+kind was already
+    // pending. Compact proposals are excluded: they are not observation-derived,
+    // so the rebuild neither recreates nor withdraws them (applyCandidacy keeps them).
+    const oldPending = ledger.inbox.filter((p) => p.status === 'pending' && p.kind !== 'compact');
     const newPending: Proposal[] = kept.map(({ proposal }) => {
         const prior = oldPending.find((p) => p.entityId === proposal.entityId && p.kind === proposal.kind);
         return prior ? { ...proposal, pid: prior.pid } : proposal;
@@ -389,8 +391,15 @@ function blurbOf(group: Group): string {
 import { createEntity as _createEntity } from './registry.js';
 function requireRegistry() { return { createEntity: _createEntity }; }
 
-/** Apply a result to the ledger: decided history stays, pending is replaced. */
+/**
+ * Apply a result to the ledger: decided history stays, pending is replaced —
+ * except pending compacts, which are not derivable from observations and
+ * survive as long as their entity is still promoted (staleness is enforced
+ * with basisHash at approve time, where the entry content is at hand).
+ */
 export function applyCandidacy(ledger: Ledger, result: CandidacyResult): void {
     const decided = ledger.inbox.filter((p) => p.status !== 'pending');
-    ledger.inbox = [...decided, ...result.pending];
+    const compacts = ledger.inbox.filter((p) =>
+        p.status === 'pending' && p.kind === 'compact' && ledger.registry[p.entityId]?.state === 'promoted');
+    ledger.inbox = [...decided, ...compacts, ...result.pending];
 }

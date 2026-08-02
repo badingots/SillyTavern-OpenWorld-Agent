@@ -2,6 +2,7 @@ import { syncBookActivation } from './activation.js';
 import { startBackfill } from './backfill.js';
 import { getBinding, getMode, setMode, ensureWorldForWrite } from './binding.js';
 import { writeEntry } from './books.js';
+import { runCompaction } from './compact.js';
 import { runScan } from './events.js';
 import { proposalId } from './ids.js';
 import { openInbox } from './inbox-ui.js';
@@ -76,6 +77,16 @@ export function registerCommands(journal: Journal, queue: ExtractionQueue): void
             journal.record('queue_stopped', { dropped });
             st.toast('info', `Dropped ${dropped} queued extraction(s).`);
             return String(dropped);
+        },
+    });
+
+    st.registerCommand({
+        name: 'ow-compact',
+        help: 'OpenWorld: find bloated entries (§11) and file compact proposals with diffs into the inbox. Costs one LLM call per flagged entry.',
+        callback: async () => {
+            const result = await runCompaction(journal);
+            st.echoSystem(`Compaction: ${result}`);
+            return result;
         },
     });
 

@@ -235,5 +235,30 @@ was the roster, external-edit capture, and stating [CORE] protection.)
 - [ ] The Super test world artifacts updated: Margot Hale + Valentina Reyes
       promoted, roster live, one external-edit capture in history
 
+## M5 — Compaction (functionally complete, 2026-08-01)
+
+- [x] compact.ts (§11): flag promoted entries over ~300 est. tokens, worst
+      first, maxPerRun cap; redundancy scored IN CODE (bigram-Jaccard over
+      chronicle lines with the entity's own name tokens stripped — "Valentina
+      is a hydrokinetic" vs "Valentina Reyes is a hydrokinetic" was 0.4 raw)
+      and handed to the model as NEAR-DUPLICATE GROUPS; cheap-model compress
+      (30–60% target, native json_schema first); validateCompaction rejects
+      empty / non-shrinking / suspiciously-aggressive (<10%) output
+- [x] compact proposals carry `basisHash` (the content hash they were computed
+      against): candidacy's pending rebuild preserves fresh compacts (they are
+      not observation-derived), drops orphans; approve REFUSES a stale compact
+      — it must never erase facts the compression never saw. Never auto-approved
+- [x] Inbox: §11 visible diff card (chronicle N → M, −removed/+merged lines,
+      "⇣ Compact / ✗ Keep as is"); /ow-compact command (explicit — spends LLM)
+- [x] 109 tests green
+- [x] Live on The Super: 2 entries flagged, both proposed; Valentina's diff
+      read "71 → 19 lines" with correct time-range merges ("[10:52 AM –
+      2:30 PM, …] roommate and lives in 2A"); approve shrank the entry with
+      [CORE] verbatim (incl. the M4 hand-edited Role) and the user's own
+      chronicle note preserved as a unique fact. Margot's compact left pending
+      (artifact)
+- [ ] Compaction uses the extraction connection profile; a separate cheap-model
+      profile knob is a settings-drawer-era option
+
 Deferred by design: inbox UI wireframe (sketch during M2), i18n, README.
 
