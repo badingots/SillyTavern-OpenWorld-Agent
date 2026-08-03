@@ -7044,7 +7044,7 @@ function proposalCard(ledger2, p, zone, diffs) {
 function render(ledger2, diffs) {
   const pending = ledger2.inbox.filter((p) => p.status === "pending");
   const recent = ledger2.inbox.filter((p) => p.status !== "pending").sort((a, b) => (b.decidedAt ?? 0) - (a.decidedAt ?? 0)).slice(0, 10);
-  return `<div style="text-align:left; max-height:70vh; overflow-y:auto">
+  return `<div style="text-align:left">
         <h3>OpenWorld Inbox — ${esc$1(ledger2.displayName)}</h3>
         <h4>Needs decision (${pending.length})</h4>
         ${pending.map((p) => proposalCard(ledger2, p, "pending", diffs)).join("") || '<p style="opacity:.6">Nothing pending. Chat a while, or /ow-extract then /ow-candidacy.</p>'}

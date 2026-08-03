@@ -77,7 +77,9 @@ function render(ledger: Ledger, diffs: Map<string, string[]>): string {
         .filter((p) => p.status !== 'pending')
         .sort((a, b) => (b.decidedAt ?? 0) - (a.decidedAt ?? 0))
         .slice(0, 10);
-    return `<div style="text-align:left; max-height:70vh; overflow-y:auto">
+    // No height cap here: the popup body owns scrolling (allowVerticalScrolling),
+    // so the list fills the dialog instead of leaving dead space above Close.
+    return `<div style="text-align:left">
         <h3>OpenWorld Inbox — ${esc(ledger.displayName)}</h3>
         <h4>Needs decision (${pending.length})</h4>
         ${pending.map((p) => proposalCard(ledger, p, 'pending', diffs)).join('') || '<p style="opacity:.6">Nothing pending. Chat a while, or /ow-extract then /ow-candidacy.</p>'}
