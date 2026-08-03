@@ -7449,79 +7449,172 @@ ${result}`);
 }
 const ROOT_ID = "openworld_settings";
 const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-function numRow(id, label, title) {
-  return `<label class="flex-container alignItemsCenter" title="${esc(title)}" style="justify-content:space-between; margin:2px 0">
-        <span>${esc(label)}</span>
-        <input type="number" id="${id}" class="text_pole" style="width:5em; text-align:right">
-    </label>`;
+const DRAWER_CSS = `
+#${ROOT_ID} .ow-cat { margin: 4px 0; }
+#${ROOT_ID} .ow-cat-head { display:flex; justify-content:space-between; align-items:center;
+  padding:7px 4px; cursor:pointer; font-weight:700; border-bottom:1px solid color-mix(in srgb, var(--SmartThemeBodyColor) 12%, transparent); }
+#${ROOT_ID} .ow-cat-head i { transition: transform .2s ease; opacity:.6; font-size:.85em; }
+#${ROOT_ID} .ow-cat.closed .ow-cat-head i { transform: rotate(-90deg); }
+#${ROOT_ID} .ow-cat.closed .ow-cat-body { display:none; }
+#${ROOT_ID} .ow-cat-body { padding: 8px 4px 4px; }
+#${ROOT_ID} .ow-set { margin: 0 0 14px; }
+#${ROOT_ID} .ow-set:last-child { margin-bottom: 4px; }
+#${ROOT_ID} .ow-label { display:block; font-weight:600; font-size:.95em; margin-bottom:2px; }
+#${ROOT_ID} .ow-hint { display:block; opacity:.65; font-size:.85em; line-height:1.35; margin:0 0 6px; }
+#${ROOT_ID} .checkbox_label + .ow-hint { margin-left: 1.9em; margin-top: 1px; }
+#${ROOT_ID} input[type="number"].text_pole { width: 6em; }
+#${ROOT_ID} select.text_pole { width: 100%; max-width: 320px; }
+#${ROOT_ID} .ow-status { font-size:.85em; opacity:.7; margin:-4px 0 8px; }
+#${ROOT_ID} .ow-actions { display:flex; gap:6px; flex-wrap:wrap; }
+`;
+function numSet(id, label, hint) {
+  return `<div class="ow-set">
+        <label class="ow-label" for="${id}">${esc(label)}</label>
+        <small class="ow-hint">${esc(hint)}</small>
+        <input type="number" id="${id}" class="text_pole">
+    </div>`;
 }
-function checkRow(id, label, title) {
-  return `<label class="checkbox_label" title="${esc(title)}"><input type="checkbox" id="${id}"><span>${esc(label)}</span></label>`;
+function checkSet(id, label, hint) {
+  return `<div class="ow-set">
+        <label class="checkbox_label" for="${id}"><input type="checkbox" id="${id}"><span>${esc(label)}</span></label>
+        <small class="ow-hint">${esc(hint)}</small>
+    </div>`;
 }
-const section = (title, body) => `<div style="margin-top:8px"><b style="opacity:.8">${esc(title)}</b>${body}</div>`;
+function selectSet(id, label, hint, options) {
+  return `<div class="ow-set">
+        <label class="ow-label" for="${id}">${esc(label)}</label>
+        <small class="ow-hint">${esc(hint)}</small>
+        <select id="${id}" class="text_pole">${options}</select>
+    </div>`;
+}
+const MODE_OPTIONS = `<option value="on">on — watch, propose, write</option>
+    <option value="read-only">read-only — use existing entries, write nothing</option>
+    <option value="off">off — fully inactive</option>`;
+function category(title, body, open) {
+  return `<div class="ow-cat${open ? "" : " closed"}">
+        <div class="ow-cat-head"><span>${esc(title)}</span><i class="fa-solid fa-chevron-down"></i></div>
+        <div class="ow-cat-body">${body}</div>
+    </div>`;
+}
 function html() {
-  return `<div class="inline-drawer">
+  return `<style>${DRAWER_CSS}</style><div class="inline-drawer">
         <div class="inline-drawer-toggle inline-drawer-header">
             <b>OpenWorld Agent</b>
             <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
         </div>
         <div class="inline-drawer-content">
-            <div style="margin:4px 0">
-                <label class="flex-container alignItemsCenter" style="justify-content:space-between">
-                    <span>Extraction profile</span>
-                    <select id="ow_profile" class="text_pole" style="width:12em"></select>
-                </label>
-            </div>
+            ${selectSet(
+    "ow_profile",
+    "Extraction profile",
+    "Connection profile used for extraction, compaction, revision, and merge advice. Pick a fast, cheap model — every call is small and structured.",
+    ""
+  )}
 
-            ${section("This chat", `
-                <label class="flex-container alignItemsCenter" style="justify-content:space-between; margin:2px 0">
-                    <span>Mode</span>
-                    <select id="ow_chat_mode" class="text_pole" style="width:12em">
-                        <option value="on">on</option>
-                        <option value="read-only">read-only</option>
-                        <option value="off">off</option>
-                    </select>
-                </label>
-                <div id="ow_chat_world" style="font-size:.85em; opacity:.7"></div>
-                <div class="flex-container" style="gap:6px; margin-top:6px; flex-wrap:wrap">
+            ${category("This chat", `
+                ${selectSet(
+    "ow_chat_mode",
+    "Mode",
+    "What OpenWorld may do in the current chat. Read-only keeps existing lorebook entries active but writes nothing new.",
+    MODE_OPTIONS
+  )}
+                <div id="ow_chat_world" class="ow-status"></div>
+                <div class="ow-actions">
                     <div class="menu_button" id="ow_btn_inbox" title="Review pending proposals">📥 Inbox</div>
-                    <div class="menu_button" id="ow_btn_extract" title="Run an extraction scan now">🌐 Extract</div>
-                    <div class="menu_button" id="ow_btn_backfill" title="Extract the whole history (estimate first)">⏪ Backfill</div>
-                    <div class="menu_button" id="ow_btn_compact" title="Propose compaction for bloated entries">⇣ Compact</div>
-                </div>`)}
+                    <div class="menu_button" id="ow_btn_extract" title="Scan and extract now, ignoring the trigger threshold">🌐 Extract</div>
+                    <div class="menu_button" id="ow_btn_backfill" title="Extract the whole history — shows a cost estimate first">⏪ Backfill</div>
+                    <div class="menu_button" id="ow_btn_compact" title="Offer compaction for oversized entries">⇣ Compact</div>
+                </div>`, true)}
 
-            ${section("Extraction", `
-                ${checkRow("ow_autoExtract", "Auto-extract new messages", "Watch the chat and extract automatically")}
-                ${checkRow("ow_includeUser", "Include user messages", "Off by default: the narrator usually echoes what matters")}
-                ${numRow("ow_minChars", "Min message length (chars)", "Shorter messages are skipped")}
-                ${numRow("ow_lag", "Lag (messages)", "Let a message settle before spending on it")}
-                ${numRow("ow_maxLookback", "Max lookback", "Auto-scan depth cap; deeper needs Backfill. 0 = unbounded")}
-                ${numRow("ow_triggerThreshold", "Trigger threshold", "Wait for N pending messages before extracting")}`)}
+            ${category("Extraction", `
+                ${checkSet(
+    "ow_autoExtract",
+    "Auto-extract new messages",
+    "Watch the chat and extract entities from new narrator messages automatically. The 🌐 badge under each message shows what was found."
+  )}
+                ${checkSet(
+    "ow_includeUser",
+    "Include user messages",
+    "Also extract from your own messages. Off by default — the narrator usually echoes anything that matters."
+  )}
+                ${numSet(
+    "ow_minChars",
+    "Minimum message length",
+    "Messages shorter than this many characters are skipped as too thin to contain durable entities."
+  )}
+                ${numSet(
+    "ow_lag",
+    "Lag",
+    "Wait until this many newer messages exist before extracting one — lets swipes and edits settle first."
+  )}
+                ${numSet(
+    "ow_maxLookback",
+    "Maximum lookback",
+    "How many recent messages the automatic scan may reach back over. Anything deeper needs an explicit Backfill. 0 = unbounded."
+  )}
+                ${numSet(
+    "ow_triggerThreshold",
+    "Trigger threshold",
+    "Wait until this many messages need extraction before running — fewer, burstier background calls."
+  )}`, false)}
 
-            ${section("Candidacy", `
-                ${numRow("ow_minEvidence", "Min evidence (messages)", "Promote after N distinct messages of evidence")}
-                ${checkRow("ow_centralAtOne", "Central promotes at 1", "Entities marked central need only one mention")}
-                ${numRow("ow_rejectCooldown", "Reject cooldown", "A rejected entity may re-propose after N further mentions")}
-                ${numRow("ow_maxInbox", "Max pending proposals", "Inbox cap; lowest-priority held back")}`)}
+            ${category("Candidacy", `
+                ${numSet(
+    "ow_minEvidence",
+    "Minimum evidence",
+    "An entity must appear in this many different messages before it is proposed for the lorebook."
+  )}
+                ${checkSet(
+    "ow_centralAtOne",
+    "Central promotes at one mention",
+    "Entities the extractor marks central — named, active, clearly built to recur — skip the evidence minimum."
+  )}
+                ${numSet(
+    "ow_rejectCooldown",
+    "Reject cooldown",
+    "After you reject a proposal, the entity may be proposed again once it earns this many further mentions."
+  )}
+                ${numSet(
+    "ow_maxInbox",
+    "Maximum pending proposals",
+    "Cap on the inbox. When full, lower-priority proposals wait; identity questions always surface first."
+  )}`, false)}
 
-            ${section("Backfill", `
-                ${numRow("ow_packSize", "Messages per request", "Request packing (cost saver); live extraction stays at 1")}
-                ${numRow("ow_bfParallel", "Parallel requests", "Backfill worker pool")}`)}
+            ${category("Backfill", `
+                ${numSet(
+    "ow_packSize",
+    "Messages per request",
+    "Backfill packs several messages into one request to cut cost. Live extraction always sends one at a time."
+  )}
+                ${numSet(
+    "ow_bfParallel",
+    "Parallel requests",
+    "How many backfill requests run at once. Raise for speed, lower for rate-limited APIs."
+  )}`, false)}
 
-            ${section("Compaction", `
-                ${numRow("ow_tokenThreshold", "Flag entries over (tokens)", "Entries above this estimate are offered compaction")}
-                ${numRow("ow_maxPerRun", "Max entries per run", "Bound the LLM spend per /ow-compact")}`)}
+            ${category("Compaction", `
+                ${numSet(
+    "ow_tokenThreshold",
+    "Flag entries over",
+    "Entries above this size (rough token estimate) are offered for compaction when you run ⇣ Compact."
+  )}
+                ${numSet(
+    "ow_maxPerRun",
+    "Entries per run",
+    "At most this many entries are compacted per run — each costs one model call."
+  )}`, false)}
 
-            ${section("General", `
-                <label class="flex-container alignItemsCenter" style="justify-content:space-between; margin:2px 0">
-                    <span title="Default mode for chats that have no binding yet">New chats start</span>
-                    <select id="ow_enableInNewChats" class="text_pole" style="width:12em">
-                        <option value="on">on</option>
-                        <option value="read-only">read-only</option>
-                        <option value="off">off</option>
-                    </select>
-                </label>
-                ${checkRow("ow_debugMode", "Debug logging", "Verbose console logging")}`)}
+            ${category("General", `
+                ${selectSet(
+    "ow_enableInNewChats",
+    "New chats start",
+    "The mode a chat gets the first time OpenWorld sees it. Existing chats keep whatever you set them to.",
+    MODE_OPTIONS
+  )}
+                ${checkSet(
+    "ow_debugMode",
+    "Debug logging",
+    "Verbose OpenWorld logging in the browser console. The /ow-journal decision log is always on regardless."
+  )}`, false)}
         </div>
     </div>`;
 }
@@ -7640,6 +7733,9 @@ function mountSettingsDrawer(journal, queue) {
   root.querySelector("#ow_btn_compact").addEventListener("click", () => {
     void runCompaction(journal).then((r) => toast("info", `Compaction: ${r}`));
   });
+  for (const head of root.querySelectorAll(".ow-cat-head")) {
+    head.addEventListener("click", () => head.parentElement?.classList.toggle("closed"));
+  }
   root.querySelector(".inline-drawer-toggle").addEventListener("click", () => syncChatSection(root));
   onEvent("CHAT_CHANGED", () => syncChatSection(root));
   syncChatSection(root);
