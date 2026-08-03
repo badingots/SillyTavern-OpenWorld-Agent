@@ -840,6 +840,7 @@ function runCandidacy(input) {
     bump("merge_proposed");
     trace(entity.canonical, `? "${loser.canonical}" may be the same as "${survivor.canonical}" (${found.why}) — merge proposed`);
     trace(found.entity.canonical, `? "${loser.canonical}" may be the same as "${survivor.canonical}" (${found.why}) — merge proposed`);
+    const advice = loser.tieAdvice?.[survivor.id] ?? survivor.tieAdvice?.[loser.id];
     drafts.push({
       priority: 5e3 + found.score * 100,
       // identity questions outrank everything (§6)
@@ -848,7 +849,7 @@ function runCandidacy(input) {
         uid: null,
         label: `${loser.canonical} → ${survivor.canonical}`,
         keys: [],
-        core: { Why: found.why },
+        core: { Why: found.why, ...advice ? { "Model advice": advice } : {} },
         chronicle: [],
         mergeInto: survivor.id
       })
@@ -859,7 +860,7 @@ function runCandidacy(input) {
   if (drafts.length > kept.length) {
     tally["held_max_inbox"] = drafts.length - kept.length;
   }
-  const oldPending = ledger2.inbox.filter((p) => p.status === "pending" && p.kind !== "compact");
+  const oldPending = ledger2.inbox.filter((p) => p.status === "pending" && p.kind !== "compact" && p.kind !== "revise");
   const newPending = kept.map(({ proposal }) => {
     const prior = oldPending.find((p) => p.entityId === proposal.entityId && p.kind === proposal.kind);
     return prior ? { ...proposal, pid: prior.pid } : proposal;
@@ -922,8 +923,8 @@ function requireRegistry() {
 }
 function applyCandidacy(ledger2, result) {
   const decided = ledger2.inbox.filter((p) => p.status !== "pending");
-  const compacts = ledger2.inbox.filter((p) => p.status === "pending" && p.kind === "compact" && ledger2.registry[p.entityId]?.state === "promoted");
-  ledger2.inbox = [...decided, ...compacts, ...result.pending];
+  const kept = ledger2.inbox.filter((p) => p.status === "pending" && (p.kind === "compact" || p.kind === "revise") && ledger2.registry[p.entityId]?.state === "promoted");
+  ledger2.inbox = [...decided, ...kept, ...result.pending];
 }
 function renderContent(core, chronicle) {
   const parts = [];
@@ -1065,6 +1066,7 @@ function foldEntity(ledger2, entityId2) {
         if (base) base.chronicle = [...payload.chronicle];
         break;
       case "external-edit":
+      case "revise":
         base = structuredClone(payload);
         break;
     }
@@ -1165,14 +1167,15 @@ async function approveProposal(ledger2, pid, journal) {
   if (!proposal) return { ok: false, message: "proposal not pending" };
   const entity = ledger2.registry[proposal.entityId];
   if (!entity) return { ok: false, message: "entity missing from registry" };
-  if (proposal.kind === "compact") {
+  if (proposal.kind === "compact" || proposal.kind === "revise") {
     const prefixC = getSettings().worlds[ledger2.worldId]?.prefix;
-    if (!prefixC || !entity.entryRef) return { ok: false, message: "entry missing — nothing to compact" };
+    if (!prefixC || !entity.entryRef) return { ok: false, message: "entry missing — nothing to apply this to" };
     const data = await loadBook(bookNameFor(prefixC, entity.entryRef.kind));
     const current = data?.entries?.[String(entity.entryRef.uid)]?.content;
-    if (typeof current !== "string") return { ok: false, message: "entry missing — nothing to compact" };
+    if (typeof current !== "string") return { ok: false, message: "entry missing — nothing to apply this to" };
     if (contentHash(current) !== proposal.basisHash) {
-      return { ok: false, message: "entry changed since this compaction was computed — reject it and rerun /ow-compact" };
+      const rerun = proposal.kind === "compact" ? "/ow-compact" : "/ow-revise";
+      return { ok: false, message: `entry changed since this was computed — reject it and rerun ${rerun}` };
     }
   }
   let survivor = null;
@@ -1336,7 +1339,7 @@ async function loadCompactDiffs(ledger2) {
   if (!prefix) return out;
   const cache = /* @__PURE__ */ new Map();
   for (const proposal of ledger2.inbox) {
-    if (proposal.kind !== "compact" || proposal.status !== "pending") continue;
+    if (proposal.kind !== "compact" && proposal.kind !== "revise" || proposal.status !== "pending") continue;
     const entity = ledger2.registry[proposal.entityId];
     if (!entity?.entryRef) continue;
     const book = bookNameFor(prefix, entity.entryRef.kind);
@@ -1770,6 +1773,14 @@ function cleanRegex(source) {
   const end = source.endsWith("$") ? source.length - 1 : source.length;
   return source.slice(start, end);
 }
+function floatSafeRemainder(val, step) {
+  const ratio = val / step;
+  const roundedRatio = Math.round(ratio);
+  const tolerance = Number.EPSILON * Math.max(Math.abs(ratio), 1);
+  if (Math.abs(ratio - roundedRatio) < tolerance)
+    return 0;
+  return ratio - roundedRatio;
+}
 const EVALUATING = /* @__PURE__ */ Symbol("evaluating");
 function defineLazy(object2, key, getter) {
   let value = void 0;
@@ -1893,6 +1904,13 @@ function optionalKeys(shape) {
     return shape[k]._zod.optin === "optional" && shape[k]._zod.optout === "optional";
   });
 }
+const NUMBER_FORMAT_RANGES = {
+  safeint: [Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER],
+  int32: [-2147483648, 2147483647],
+  uint32: [0, 4294967295],
+  float32: [-34028234663852886e22, 34028234663852886e22],
+  float64: [-Number.MAX_VALUE, Number.MAX_VALUE]
+};
 function pick(schema, mask) {
   const currDef = schema._zod.def;
   const checks = currDef.checks;
@@ -2318,6 +2336,9 @@ const string$1 = (params) => {
   const regex = params ? `[\\s\\S]{${params?.minimum ?? 0},${params?.maximum ?? ""}}` : `[\\s\\S]*`;
   return new RegExp(`^${regex}$`);
 };
+const integer = /^-?\d+$/;
+const number$1 = /^-?\d+(?:\.\d+)?$/;
+const boolean$1 = /^(?:true|false)$/i;
 const lowercase = /^[^A-Z]*$/;
 const uppercase = /^[^a-z]*$/;
 const $ZodCheck = /* @__PURE__ */ $constructor("$ZodCheck", (inst, def) => {
@@ -2325,6 +2346,168 @@ const $ZodCheck = /* @__PURE__ */ $constructor("$ZodCheck", (inst, def) => {
   inst._zod ?? (inst._zod = {});
   inst._zod.def = def;
   (_a2 = inst._zod).onattach ?? (_a2.onattach = []);
+});
+const numericOriginMap = {
+  number: "number",
+  bigint: "bigint",
+  object: "date"
+};
+const $ZodCheckLessThan = /* @__PURE__ */ $constructor("$ZodCheckLessThan", (inst, def) => {
+  $ZodCheck.init(inst, def);
+  const origin = numericOriginMap[typeof def.value];
+  inst._zod.onattach.push((inst2) => {
+    const bag = inst2._zod.bag;
+    const curr = (def.inclusive ? bag.maximum : bag.exclusiveMaximum) ?? Number.POSITIVE_INFINITY;
+    if (def.value < curr) {
+      if (def.inclusive)
+        bag.maximum = def.value;
+      else
+        bag.exclusiveMaximum = def.value;
+    }
+  });
+  inst._zod.check = (payload) => {
+    if (def.inclusive ? payload.value <= def.value : payload.value < def.value) {
+      return;
+    }
+    payload.issues.push({
+      origin,
+      code: "too_big",
+      maximum: typeof def.value === "object" ? def.value.getTime() : def.value,
+      input: payload.value,
+      inclusive: def.inclusive,
+      inst,
+      continue: !def.abort
+    });
+  };
+});
+const $ZodCheckGreaterThan = /* @__PURE__ */ $constructor("$ZodCheckGreaterThan", (inst, def) => {
+  $ZodCheck.init(inst, def);
+  const origin = numericOriginMap[typeof def.value];
+  inst._zod.onattach.push((inst2) => {
+    const bag = inst2._zod.bag;
+    const curr = (def.inclusive ? bag.minimum : bag.exclusiveMinimum) ?? Number.NEGATIVE_INFINITY;
+    if (def.value > curr) {
+      if (def.inclusive)
+        bag.minimum = def.value;
+      else
+        bag.exclusiveMinimum = def.value;
+    }
+  });
+  inst._zod.check = (payload) => {
+    if (def.inclusive ? payload.value >= def.value : payload.value > def.value) {
+      return;
+    }
+    payload.issues.push({
+      origin,
+      code: "too_small",
+      minimum: typeof def.value === "object" ? def.value.getTime() : def.value,
+      input: payload.value,
+      inclusive: def.inclusive,
+      inst,
+      continue: !def.abort
+    });
+  };
+});
+const $ZodCheckMultipleOf = /* @__PURE__ */ $constructor("$ZodCheckMultipleOf", (inst, def) => {
+  $ZodCheck.init(inst, def);
+  inst._zod.onattach.push((inst2) => {
+    var _a2;
+    (_a2 = inst2._zod.bag).multipleOf ?? (_a2.multipleOf = def.value);
+  });
+  inst._zod.check = (payload) => {
+    if (typeof payload.value !== typeof def.value)
+      throw new Error("Cannot mix number and bigint in multiple_of check.");
+    const isMultiple = typeof payload.value === "bigint" ? payload.value % def.value === BigInt(0) : floatSafeRemainder(payload.value, def.value) === 0;
+    if (isMultiple)
+      return;
+    payload.issues.push({
+      origin: typeof payload.value,
+      code: "not_multiple_of",
+      divisor: def.value,
+      input: payload.value,
+      inst,
+      continue: !def.abort
+    });
+  };
+});
+const $ZodCheckNumberFormat = /* @__PURE__ */ $constructor("$ZodCheckNumberFormat", (inst, def) => {
+  $ZodCheck.init(inst, def);
+  def.format = def.format || "float64";
+  const isInt = def.format?.includes("int");
+  const origin = isInt ? "int" : "number";
+  const [minimum, maximum] = NUMBER_FORMAT_RANGES[def.format];
+  inst._zod.onattach.push((inst2) => {
+    const bag = inst2._zod.bag;
+    bag.format = def.format;
+    bag.minimum = minimum;
+    bag.maximum = maximum;
+    if (isInt)
+      bag.pattern = integer;
+  });
+  inst._zod.check = (payload) => {
+    const input = payload.value;
+    if (isInt) {
+      if (!Number.isInteger(input)) {
+        payload.issues.push({
+          expected: origin,
+          format: def.format,
+          code: "invalid_type",
+          continue: false,
+          input,
+          inst
+        });
+        return;
+      }
+      if (!Number.isSafeInteger(input)) {
+        if (input > 0) {
+          payload.issues.push({
+            input,
+            code: "too_big",
+            maximum: Number.MAX_SAFE_INTEGER,
+            note: "Integers must be within the safe integer range.",
+            inst,
+            origin,
+            inclusive: true,
+            continue: !def.abort
+          });
+        } else {
+          payload.issues.push({
+            input,
+            code: "too_small",
+            minimum: Number.MIN_SAFE_INTEGER,
+            note: "Integers must be within the safe integer range.",
+            inst,
+            origin,
+            inclusive: true,
+            continue: !def.abort
+          });
+        }
+        return;
+      }
+    }
+    if (input < minimum) {
+      payload.issues.push({
+        origin: "number",
+        input,
+        code: "too_small",
+        minimum,
+        inclusive: true,
+        inst,
+        continue: !def.abort
+      });
+    }
+    if (input > maximum) {
+      payload.issues.push({
+        origin: "number",
+        input,
+        code: "too_big",
+        maximum,
+        inclusive: true,
+        inst,
+        continue: !def.abort
+      });
+    }
+  };
 });
 const $ZodCheckMaxLength = /* @__PURE__ */ $constructor("$ZodCheckMaxLength", (inst, def) => {
   var _a2;
@@ -3000,6 +3183,55 @@ const $ZodJWT = /* @__PURE__ */ $constructor("$ZodJWT", (inst, def) => {
       inst,
       continue: !def.abort
     });
+  };
+});
+const $ZodNumber = /* @__PURE__ */ $constructor("$ZodNumber", (inst, def) => {
+  $ZodType.init(inst, def);
+  inst._zod.pattern = inst._zod.bag.pattern ?? number$1;
+  inst._zod.parse = (payload, _ctx) => {
+    if (def.coerce)
+      try {
+        payload.value = Number(payload.value);
+      } catch (_) {
+      }
+    const input = payload.value;
+    if (typeof input === "number" && !Number.isNaN(input) && Number.isFinite(input)) {
+      return payload;
+    }
+    const received = typeof input === "number" ? Number.isNaN(input) ? "NaN" : !Number.isFinite(input) ? "Infinity" : void 0 : void 0;
+    payload.issues.push({
+      expected: "number",
+      code: "invalid_type",
+      input,
+      inst,
+      ...received ? { received } : {}
+    });
+    return payload;
+  };
+});
+const $ZodNumberFormat = /* @__PURE__ */ $constructor("$ZodNumberFormat", (inst, def) => {
+  $ZodCheckNumberFormat.init(inst, def);
+  $ZodNumber.init(inst, def);
+});
+const $ZodBoolean = /* @__PURE__ */ $constructor("$ZodBoolean", (inst, def) => {
+  $ZodType.init(inst, def);
+  inst._zod.pattern = boolean$1;
+  inst._zod.parse = (payload, _ctx) => {
+    if (def.coerce)
+      try {
+        payload.value = Boolean(payload.value);
+      } catch (_) {
+      }
+    const input = payload.value;
+    if (typeof input === "boolean")
+      return payload;
+    payload.issues.push({
+      expected: "boolean",
+      code: "invalid_type",
+      input,
+      inst
+    });
+    return payload;
   };
 });
 const $ZodUnknown = /* @__PURE__ */ $constructor("$ZodUnknown", (inst, def) => {
@@ -4096,6 +4328,31 @@ function _isoDuration(Class, params) {
   });
 }
 // @__NO_SIDE_EFFECTS__
+function _number(Class, params) {
+  return new Class({
+    type: "number",
+    checks: [],
+    ...normalizeParams(params)
+  });
+}
+// @__NO_SIDE_EFFECTS__
+function _int(Class, params) {
+  return new Class({
+    type: "number",
+    check: "number_format",
+    abort: false,
+    format: "safeint",
+    ...normalizeParams(params)
+  });
+}
+// @__NO_SIDE_EFFECTS__
+function _boolean(Class, params) {
+  return new Class({
+    type: "boolean",
+    ...normalizeParams(params)
+  });
+}
+// @__NO_SIDE_EFFECTS__
 function _unknown(Class) {
   return new Class({
     type: "unknown"
@@ -4106,6 +4363,50 @@ function _never(Class, params) {
   return new Class({
     type: "never",
     ...normalizeParams(params)
+  });
+}
+// @__NO_SIDE_EFFECTS__
+function _lt(value, params) {
+  return new $ZodCheckLessThan({
+    check: "less_than",
+    ...normalizeParams(params),
+    value,
+    inclusive: false
+  });
+}
+// @__NO_SIDE_EFFECTS__
+function _lte(value, params) {
+  return new $ZodCheckLessThan({
+    check: "less_than",
+    ...normalizeParams(params),
+    value,
+    inclusive: true
+  });
+}
+// @__NO_SIDE_EFFECTS__
+function _gt(value, params) {
+  return new $ZodCheckGreaterThan({
+    check: "greater_than",
+    ...normalizeParams(params),
+    value,
+    inclusive: false
+  });
+}
+// @__NO_SIDE_EFFECTS__
+function _gte(value, params) {
+  return new $ZodCheckGreaterThan({
+    check: "greater_than",
+    ...normalizeParams(params),
+    value,
+    inclusive: true
+  });
+}
+// @__NO_SIDE_EFFECTS__
+function _multipleOf(value, params) {
+  return new $ZodCheckMultipleOf({
+    check: "multiple_of",
+    ...normalizeParams(params),
+    value
   });
 }
 // @__NO_SIDE_EFFECTS__
@@ -4658,6 +4959,42 @@ const stringProcessor = (schema, ctx2, _json, _params) => {
       ];
     }
   }
+};
+const numberProcessor = (schema, ctx2, _json, _params) => {
+  const json = _json;
+  const { minimum, maximum, format, multipleOf, exclusiveMaximum, exclusiveMinimum } = schema._zod.bag;
+  if (typeof format === "string" && format.includes("int"))
+    json.type = "integer";
+  else
+    json.type = "number";
+  const exMin = typeof exclusiveMinimum === "number" && exclusiveMinimum >= (minimum ?? Number.NEGATIVE_INFINITY);
+  const exMax = typeof exclusiveMaximum === "number" && exclusiveMaximum <= (maximum ?? Number.POSITIVE_INFINITY);
+  const legacy = ctx2.target === "draft-04" || ctx2.target === "openapi-3.0";
+  if (exMin) {
+    if (legacy) {
+      json.minimum = exclusiveMinimum;
+      json.exclusiveMinimum = true;
+    } else {
+      json.exclusiveMinimum = exclusiveMinimum;
+    }
+  } else if (typeof minimum === "number") {
+    json.minimum = minimum;
+  }
+  if (exMax) {
+    if (legacy) {
+      json.maximum = exclusiveMaximum;
+      json.exclusiveMaximum = true;
+    } else {
+      json.exclusiveMaximum = exclusiveMaximum;
+    }
+  } else if (typeof maximum === "number") {
+    json.maximum = maximum;
+  }
+  if (typeof multipleOf === "number")
+    json.multipleOf = multipleOf;
+};
+const booleanProcessor = (_schema, _ctx, json, _params) => {
+  json.type = "boolean";
 };
 const neverProcessor = (_schema, _ctx, json, _params) => {
   json.not = {};
@@ -5242,6 +5579,82 @@ const ZodJWT = /* @__PURE__ */ $constructor("ZodJWT", (inst, def) => {
   $ZodJWT.init(inst, def);
   ZodStringFormat.init(inst, def);
 });
+const ZodNumber = /* @__PURE__ */ $constructor("ZodNumber", (inst, def) => {
+  $ZodNumber.init(inst, def);
+  ZodType.init(inst, def);
+  inst._zod.processJSONSchema = (ctx2, json, params) => numberProcessor(inst, ctx2, json);
+  _installLazyMethods(inst, "ZodNumber", {
+    gt(value, params) {
+      return this.check(/* @__PURE__ */ _gt(value, params));
+    },
+    gte(value, params) {
+      return this.check(/* @__PURE__ */ _gte(value, params));
+    },
+    min(value, params) {
+      return this.check(/* @__PURE__ */ _gte(value, params));
+    },
+    lt(value, params) {
+      return this.check(/* @__PURE__ */ _lt(value, params));
+    },
+    lte(value, params) {
+      return this.check(/* @__PURE__ */ _lte(value, params));
+    },
+    max(value, params) {
+      return this.check(/* @__PURE__ */ _lte(value, params));
+    },
+    int(params) {
+      return this.check(int(params));
+    },
+    safe(params) {
+      return this.check(int(params));
+    },
+    positive(params) {
+      return this.check(/* @__PURE__ */ _gt(0, params));
+    },
+    nonnegative(params) {
+      return this.check(/* @__PURE__ */ _gte(0, params));
+    },
+    negative(params) {
+      return this.check(/* @__PURE__ */ _lt(0, params));
+    },
+    nonpositive(params) {
+      return this.check(/* @__PURE__ */ _lte(0, params));
+    },
+    multipleOf(value, params) {
+      return this.check(/* @__PURE__ */ _multipleOf(value, params));
+    },
+    step(value, params) {
+      return this.check(/* @__PURE__ */ _multipleOf(value, params));
+    },
+    finite() {
+      return this;
+    }
+  });
+  const bag = inst._zod.bag;
+  inst.minValue = Math.max(bag.minimum ?? Number.NEGATIVE_INFINITY, bag.exclusiveMinimum ?? Number.NEGATIVE_INFINITY) ?? null;
+  inst.maxValue = Math.min(bag.maximum ?? Number.POSITIVE_INFINITY, bag.exclusiveMaximum ?? Number.POSITIVE_INFINITY) ?? null;
+  inst.isInt = (bag.format ?? "").includes("int") || Number.isSafeInteger(bag.multipleOf ?? 0.5);
+  inst.isFinite = true;
+  inst.format = bag.format ?? null;
+});
+function number(params) {
+  return /* @__PURE__ */ _number(ZodNumber, params);
+}
+const ZodNumberFormat = /* @__PURE__ */ $constructor("ZodNumberFormat", (inst, def) => {
+  $ZodNumberFormat.init(inst, def);
+  ZodNumber.init(inst, def);
+});
+function int(params) {
+  return /* @__PURE__ */ _int(ZodNumberFormat, params);
+}
+const ZodBoolean = /* @__PURE__ */ $constructor("ZodBoolean", (inst, def) => {
+  $ZodBoolean.init(inst, def);
+  ZodType.init(inst, def);
+  inst._zod.processJSONSchema = (ctx2, json, params) => booleanProcessor(inst, ctx2, json);
+});
+function boolean(params) {
+  return /* @__PURE__ */ _boolean(ZodBoolean, params);
+}
 const ZodUnknown = /* @__PURE__ */ $constructor("ZodUnknown", (inst, def) => {
   $ZodUnknown.init(inst, def);
   ZodType.init(inst, def);
@@ -6313,6 +6726,248 @@ async function guardedScan(trigger, journal, queue) {
     error(`scan (${trigger}) failed`, e);
   }
 }
+const REVISE_RULES = `You revise ONE lorebook entry for a roleplay world, following the user's instruction exactly.
+
+The entry has CORE fields (stable identity: Role, Appearance, …) and a CHRONICLE (timestamped fact lines).
+
+RULES
+1. Apply the instruction. Change nothing the instruction does not cover.
+2. Keep the chronicle line format "[time] fact"; preserve time anchors (ranges like "[t1 – t2]" are fine).
+3. Never invent facts. Removing, condensing, or rewording per the instruction is fine.
+4. Return EVERY core field the entry should have after revision (a field you omit is deleted), and the FULL revised chronicle.`;
+const REVISE_JSON_SCHEMA = {
+  type: "object",
+  properties: {
+    core: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: { field: { type: "string" }, value: { type: "string" } },
+        required: ["field", "value"],
+        additionalProperties: false
+      }
+    },
+    chronicle: { type: "array", items: { type: "string" } }
+  },
+  required: ["core", "chronicle"],
+  additionalProperties: false
+};
+const ReviseResponseSchema = object({
+  core: array(object({ field: string(), value: string() })),
+  chronicle: array(string())
+});
+function coreFromPairs(pairs) {
+  const out = {};
+  for (const { field, value } of pairs) {
+    const key = field.trim();
+    if (key) out[key] = value;
+  }
+  return out;
+}
+function buildReviseUserText(label, core, chronicle, instruction) {
+  return [
+    `ENTITY: ${label}`,
+    `CORE:
+${Object.entries(core).map(([k, v]) => `${k}: ${v}`).join("\n") || "(none)"}`,
+    `CHRONICLE (${chronicle.length} lines):
+${chronicle.join("\n") || "(empty)"}`,
+    `INSTRUCTION:
+${instruction}`
+  ].join("\n\n");
+}
+function findPromoted(ledger2, nameArg) {
+  const needle = nameArg.toLowerCase().replace(/\s+/g, " ").trim();
+  if (!needle) return null;
+  const promoted = Object.values(ledger2.registry).filter((e) => e.state === "promoted" && e.entryRef);
+  return promoted.find((e) => e.canonical.toLowerCase() === needle) ?? promoted.find((e) => [e.canonical, ...e.aliases].some((n) => n.toLowerCase().includes(needle))) ?? null;
+}
+async function runRevise(nameArg, instruction, journal) {
+  const mode = getMode();
+  if (mode !== "on") {
+    journal.record("guard_blocked", { guard: "chat_mode", mode, stage: "revise" });
+    return `blocked: mode is ${mode}`;
+  }
+  if (!instruction.trim()) return 'usage: /ow-revise name="Entity" <instruction>';
+  const settings = getSettings();
+  if (!settings.extraction.profileId) return "no connection profile set — /ow-profile <name>";
+  const binding = getBinding();
+  const ledger2 = binding?.worldId ? await loadLedger(binding.worldId) : null;
+  if (!ledger2) return "no world bound to this chat";
+  const prefix = settings.worlds[ledger2.worldId]?.prefix;
+  if (!prefix) return "world missing from index";
+  const entity = findPromoted(ledger2, nameArg);
+  if (!entity?.entryRef) return `no promoted entity matches "${nameArg}" — /ow-status lists the registry`;
+  const book = bookNameFor(prefix, entity.entryRef.kind);
+  const data = await loadBook(book);
+  const entry = data?.entries?.[String(entity.entryRef.uid)];
+  if (!entry || typeof entry.content !== "string") return `entry missing from ${book}`;
+  const { core, chronicle } = parseContent(entry.content);
+  let revised;
+  try {
+    const raw = await sendCompletion(
+      settings.extraction.profileId,
+      [
+        { role: "system", content: REVISE_RULES },
+        { role: "user", content: buildReviseUserText(entity.canonical, core, chronicle, instruction) }
+      ],
+      4096,
+      { json_schema: { name: "revise", strict: true, value: REVISE_JSON_SCHEMA } }
+    );
+    revised = typeof raw === "object" ? ReviseResponseSchema.parse(raw) : ReviseResponseSchema.parse(JSON.parse(String(raw).trim().replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/, "")));
+  } catch (e) {
+    journal.record("revise_llm_failed", { entityId: entity.id, error: String(e?.message ?? e).slice(0, 160) });
+    return "⚠ revision call failed — see /ow-journal";
+  }
+  const revisedCore = coreFromPairs(revised.core);
+  if (!Object.keys(revisedCore).length && !revised.chronicle.length) {
+    journal.record("revise_rejected_output", { entityId: entity.id, reason: "empty result" });
+    return "⚠ the model returned an empty entry — nothing filed";
+  }
+  for (const p of ledger2.inbox) {
+    if (p.kind === "revise" && p.status === "pending" && p.entityId === entity.id) {
+      p.status = "superseded";
+      p.decidedAt = Date.now();
+    }
+  }
+  ledger2.inbox.push({
+    pid: proposalId(),
+    kind: "revise",
+    entityId: entity.id,
+    status: "pending",
+    evidence: [],
+    trigger: null,
+    payload: {
+      kind: entity.entryRef.kind,
+      uid: entity.entryRef.uid,
+      label: entity.canonical,
+      // Carry the CURRENT keys: revise folds wholesale, and an empty key
+      // list here would wipe the entry's triggers on approve.
+      keys: Array.isArray(entry.key) ? entry.key.slice(0, 6) : [],
+      core: revisedCore,
+      chronicle: revised.chronicle
+    },
+    decidedAt: null,
+    decidedPayload: null,
+    basisHash: contentHash(entry.content)
+  });
+  const save = await saveLedger(ledger2);
+  journal.record("revise_proposed", { entityId: entity.id, instruction: instruction.slice(0, 120), saved: save.ok });
+  if (!save.ok) return "⚠ revision computed but the ledger save failed (§13.3)";
+  return `revision for ${entity.canonical} filed — review the diff in /ow-inbox`;
+}
+const TIEBREAK_RULES = `You judge whether pairs of named entities from a roleplay world are the SAME entity recorded twice, or genuinely different entities.
+
+For each PAIR, answer: same (true/false), confidence (0-100), and a one-sentence reason grounded in the evidence given. Be conservative: thin or conflicting evidence means same=false with low confidence. Never guess from name similarity alone — the names are already known to be similar; your job is the evidence.`;
+const TIEBREAK_JSON_SCHEMA = {
+  type: "object",
+  properties: {
+    verdicts: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          pair: { type: "number" },
+          same: { type: "boolean" },
+          confidence: { type: "number" },
+          reason: { type: "string" }
+        },
+        required: ["pair", "same", "confidence", "reason"],
+        additionalProperties: false
+      }
+    }
+  },
+  required: ["verdicts"],
+  additionalProperties: false
+};
+const TieBreakResponseSchema = object({
+  verdicts: array(object({
+    pair: number(),
+    same: boolean(),
+    confidence: number(),
+    reason: string()
+  }))
+});
+const adviceText = (v) => `${v.same ? "likely the SAME" : "likely DIFFERENT"} (${Math.round(v.confidence)}%) — ${v.reason}`;
+function evidenceExcerpts(proposal, cap = 3) {
+  const wanted = new Set(proposal.evidence.map((r) => r.owMsgId));
+  const out = [];
+  for (const message of chat()) {
+    if (out.length >= cap) break;
+    const record = getRecord(message);
+    if (record && wanted.has(record.owMsgId)) out.push(message.mes.slice(0, 300));
+  }
+  return out;
+}
+async function runTieBreak(journal) {
+  const mode = getMode();
+  if (mode !== "on") {
+    journal.record("guard_blocked", { guard: "chat_mode", mode, stage: "tiebreak" });
+    return `blocked: mode is ${mode}`;
+  }
+  const settings = getSettings();
+  if (!settings.extraction.profileId) return "no connection profile set — /ow-profile <name>";
+  const binding = getBinding();
+  const ledger2 = binding?.worldId ? await loadLedger(binding.worldId) : null;
+  if (!ledger2) return "no world bound to this chat";
+  const prefix = settings.worlds[ledger2.worldId]?.prefix;
+  const merges = ledger2.inbox.filter((p) => p.kind === "merge" && p.status === "pending" && p.payload.mergeInto);
+  if (!merges.length) return "no pending merge proposals to advise on";
+  const sections = [];
+  for (let i = 0; i < merges.length; i++) {
+    const p = merges[i];
+    const a = ledger2.registry[p.entityId];
+    const b = ledger2.registry[p.payload.mergeInto];
+    if (!a || !b) continue;
+    const describe = async (e) => {
+      const aka = e.aliases.length ? ` (aka ${e.aliases.join(", ")})` : "";
+      let lore = "";
+      if (prefix && e.entryRef) {
+        const data = await loadBook(bookNameFor(prefix, e.entryRef.kind));
+        const content = data?.entries?.[String(e.entryRef.uid)]?.content;
+        if (typeof content === "string") lore = `
+  entry: ${parseContent(content).chronicle.slice(0, 5).join(" | ")}`;
+      }
+      return `"${e.canonical}" [${e.kind}]${aka}${e.blurb ? ` — ${e.blurb}` : ""}${lore}`;
+    };
+    const excerpts = evidenceExcerpts(p);
+    sections.push([
+      `PAIR ${i}:`,
+      `A: ${await describe(a)}`,
+      `B: ${await describe(b)}`,
+      excerpts.length ? `Evidence messages mentioning A:
+${excerpts.map((e) => `  > ${e}`).join("\n")}` : ""
+    ].filter(Boolean).join("\n"));
+  }
+  if (!sections.length) return "no resolvable merge pairs";
+  let parsed;
+  try {
+    const raw = await sendCompletion(
+      settings.extraction.profileId,
+      [{ role: "system", content: TIEBREAK_RULES }, { role: "user", content: sections.join("\n\n") }],
+      2048,
+      { json_schema: { name: "tiebreak", strict: true, value: TIEBREAK_JSON_SCHEMA } }
+    );
+    parsed = typeof raw === "object" ? TieBreakResponseSchema.parse(raw) : TieBreakResponseSchema.parse(JSON.parse(String(raw).trim().replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/, "")));
+  } catch (e) {
+    journal.record("tiebreak_llm_failed", { pairs: merges.length, error: String(e?.message ?? e).slice(0, 160) });
+    return "⚠ tie-break call failed — see /ow-journal";
+  }
+  let advised = 0;
+  for (const verdict of parsed.verdicts) {
+    const proposal = merges[verdict.pair];
+    if (!proposal) continue;
+    const loser = ledger2.registry[proposal.entityId];
+    const survivor = ledger2.registry[proposal.payload.mergeInto];
+    if (!loser || !survivor) continue;
+    const text = adviceText(verdict);
+    loser.tieAdvice = { ...loser.tieAdvice ?? {}, [survivor.id]: text };
+    proposal.payload.core["Model advice"] = text;
+    advised++;
+  }
+  const save = await saveLedger(ledger2);
+  journal.record("tiebreak_advised", { pairs: merges.length, advised, saved: save.ok });
+  return `${advised}/${merges.length} merge proposal(s) annotated — the decision stays yours (/ow-inbox)`;
+}
 const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 function compactDiff(oldLines, newLines, cap = 5) {
   const oldSet = new Set(oldLines);
@@ -6333,16 +6988,17 @@ function proposalCard(ledger2, p, zone, diffs) {
   const entity = ledger2.registry[p.entityId];
   const isMerge = p.kind === "merge";
   const isCompact = p.kind === "compact";
+  const isRevise = p.kind === "revise";
   const name = isMerge ? p.payload.label : entity?.canonical ?? p.payload.label;
   const oldLines = diffs.get(p.pid);
-  const body = isCompact && oldLines ? compactDiff(oldLines, p.payload.chronicle) : (() => {
+  const body = (isCompact || isRevise) && oldLines ? compactDiff(oldLines, p.payload.chronicle) : (() => {
     const chronicle = p.payload.chronicle.slice(0, 2).map((l) => `<div style="opacity:.75">· ${esc(l)}</div>`).join("");
     const more = p.payload.chronicle.length > 2 ? `<div style="opacity:.5">… +${p.payload.chronicle.length - 2} more</div>` : "";
     return `<div style="font-size:.85em; margin:4px 0">${chronicle}${more}</div>`;
   })();
   const buttons = zone === "pending" ? isMerge ? `<button class="menu_button" data-ow="approve" data-pid="${p.pid}">⇥ Merge</button>
-               <button class="menu_button" data-ow="reject" data-pid="${p.pid}" title="These are different entities — never ask again">✗ Keep separate</button>` : isCompact ? `<button class="menu_button" data-ow="approve" data-pid="${p.pid}">⇣ Compact</button>
-                   <button class="menu_button" data-ow="reject" data-pid="${p.pid}">✗ Keep as is</button>` : `<button class="menu_button" data-ow="approve" data-pid="${p.pid}">✓ Approve</button>
+               <button class="menu_button" data-ow="reject" data-pid="${p.pid}" title="These are different entities — never ask again">✗ Keep separate</button>` : isCompact || isRevise ? `<button class="menu_button" data-ow="approve" data-pid="${p.pid}">${isCompact ? "⇣ Compact" : "✓ Apply revision"}</button>
+                   <button class="menu_button" data-ow="reject" data-pid="${p.pid}">${isCompact ? "✗ Keep as is" : "✗ Discard"}</button>` : `<button class="menu_button" data-ow="approve" data-pid="${p.pid}">✓ Approve</button>
                    <button class="menu_button" data-ow="reject" data-pid="${p.pid}">✗ Reject</button>
                    <button class="menu_button" data-ow="blacklist" data-pid="${p.pid}" title="Never propose this entity again">🚫 Never</button>` : (p.status === "approved" || p.status === "auto-approved") && !isMerge ? `<button class="menu_button" data-ow="revert" data-pid="${p.pid}">↩ Revert</button>` : "";
   const statusTag = zone === "recent" ? ` <small style="opacity:.6">[${p.status}]</small>` : "";
@@ -6452,6 +7108,27 @@ ${lines.join("\n")}` : "No connection profiles exist — create one in Connectio
       journal.record("queue_stopped", { dropped });
       toast("info", `Dropped ${dropped} queued extraction(s).`);
       return String(dropped);
+    }
+  });
+  registerCommand({
+    name: "ow-revise",
+    help: 'OpenWorld: revise a promoted entry with an instruction (M7). Example: /ow-revise name="Merle Foss" tighten the Role to one clause. Files a diff for approval.',
+    namedArgs: [{ name: "name", description: "promoted entity to revise", isRequired: true }],
+    unnamedDescription: "the revision instruction",
+    unnamedRequired: true,
+    callback: async (named, text) => {
+      const result = await runRevise(String(named.name ?? ""), text, journal);
+      echoSystem(`Revise: ${result}`);
+      return result;
+    }
+  });
+  registerCommand({
+    name: "ow-advise",
+    help: "OpenWorld: ask the model to judge all pending merge proposals in one call (M7). Annotates the cards; never decides.",
+    callback: async () => {
+      const result = await runTieBreak(journal);
+      echoSystem(`Advise: ${result}`);
+      return result;
     }
   });
   registerCommand({

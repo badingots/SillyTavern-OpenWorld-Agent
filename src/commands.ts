@@ -4,6 +4,8 @@ import { getBinding, getMode, setMode, ensureWorldForWrite } from './binding.js'
 import { writeEntry } from './books.js';
 import { runCompaction } from './compact.js';
 import { runScan } from './events.js';
+import { runRevise } from './revise.js';
+import { runTieBreak } from './tiebreak.js';
 import { proposalId } from './ids.js';
 import { openInbox } from './inbox-ui.js';
 import { runCandidacyPipeline } from './pipeline.js';
@@ -77,6 +79,29 @@ export function registerCommands(journal: Journal, queue: ExtractionQueue): void
             journal.record('queue_stopped', { dropped });
             st.toast('info', `Dropped ${dropped} queued extraction(s).`);
             return String(dropped);
+        },
+    });
+
+    st.registerCommand({
+        name: 'ow-revise',
+        help: 'OpenWorld: revise a promoted entry with an instruction (M7). Example: /ow-revise name="Merle Foss" tighten the Role to one clause. Files a diff for approval.',
+        namedArgs: [{ name: 'name', description: 'promoted entity to revise', isRequired: true }],
+        unnamedDescription: 'the revision instruction',
+        unnamedRequired: true,
+        callback: async (named, text) => {
+            const result = await runRevise(String(named.name ?? ''), text, journal);
+            st.echoSystem(`Revise: ${result}`);
+            return result;
+        },
+    });
+
+    st.registerCommand({
+        name: 'ow-advise',
+        help: 'OpenWorld: ask the model to judge all pending merge proposals in one call (M7). Annotates the cards; never decides.',
+        callback: async () => {
+            const result = await runTieBreak(journal);
+            st.echoSystem(`Advise: ${result}`);
+            return result;
         },
     });
 

@@ -294,6 +294,8 @@ export function runCandidacy(input: CandidacyInput): CandidacyResult {
         bump('merge_proposed');
         trace(entity.canonical, `? "${loser.canonical}" may be the same as "${survivor.canonical}" (${found.why}) — merge proposed`);
         trace(found.entity.canonical, `? "${loser.canonical}" may be the same as "${survivor.canonical}" (${found.why}) — merge proposed`);
+        // A cached M7 tie-break verdict survives the rebuild via the registry.
+        const advice = loser.tieAdvice?.[survivor.id] ?? survivor.tieAdvice?.[loser.id];
         drafts.push({
             priority: 5000 + found.score * 100, // identity questions outrank everything (§6)
             proposal: makeProposal('merge', loser.id, group, {
@@ -301,7 +303,7 @@ export function runCandidacy(input: CandidacyInput): CandidacyResult {
                 uid: null,
                 label: `${loser.canonical} → ${survivor.canonical}`,
                 keys: [],
-                core: { Why: found.why },
+                core: { Why: found.why, ...(advice ? { 'Model advice': advice } : {}) },
                 chronicle: [],
                 mergeInto: survivor.id,
             }),
@@ -318,7 +320,7 @@ export function runCandidacy(input: CandidacyInput): CandidacyResult {
     // Carry over pids for stable identity where the same entity+kind was already
     // pending. Compact proposals are excluded: they are not observation-derived,
     // so the rebuild neither recreates nor withdraws them (applyCandidacy keeps them).
-    const oldPending = ledger.inbox.filter((p) => p.status === 'pending' && p.kind !== 'compact');
+    const oldPending = ledger.inbox.filter((p) => p.status === 'pending' && p.kind !== 'compact' && p.kind !== 'revise');
     const newPending: Proposal[] = kept.map(({ proposal }) => {
         const prior = oldPending.find((p) => p.entityId === proposal.entityId && p.kind === proposal.kind);
         return prior ? { ...proposal, pid: prior.pid } : proposal;
@@ -399,7 +401,8 @@ function requireRegistry() { return { createEntity: _createEntity }; }
  */
 export function applyCandidacy(ledger: Ledger, result: CandidacyResult): void {
     const decided = ledger.inbox.filter((p) => p.status !== 'pending');
-    const compacts = ledger.inbox.filter((p) =>
-        p.status === 'pending' && p.kind === 'compact' && ledger.registry[p.entityId]?.state === 'promoted');
-    ledger.inbox = [...decided, ...compacts, ...result.pending];
+    const kept = ledger.inbox.filter((p) =>
+        p.status === 'pending' && (p.kind === 'compact' || p.kind === 'revise')
+        && ledger.registry[p.entityId]?.state === 'promoted');
+    ledger.inbox = [...decided, ...kept, ...result.pending];
 }

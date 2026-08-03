@@ -36,9 +36,11 @@ export interface RegistryEntity {
     mentionsSinceRejected?: number;
     /** Entity ids the user has ruled OUT merging with — a rejected merge never re-asks (§6). */
     notSameAs?: string[];
+    /** M7 tie-break verdicts, keyed by the other entity's id — survives merge re-derivation. */
+    tieAdvice?: Record<string, string>;
 }
 
-export type ProposalKind = 'create' | 'update' | 'merge' | 'compact' | 'external-edit';
+export type ProposalKind = 'create' | 'update' | 'merge' | 'compact' | 'external-edit' | 'revise';
 export type ProposalStatus = 'pending' | 'approved' | 'auto-approved' | 'rejected' | 'withdrawn' | 'superseded';
 
 export interface ProposalPayload {

@@ -70,16 +70,17 @@ export async function approveProposal(ledger: Ledger, pid: string, journal: Jour
     const entity = ledger.registry[proposal.entityId];
     if (!entity) return { ok: false, message: 'entity missing from registry' };
 
-    // A compact must still match the entry it was computed against (§11) —
-    // approving a stale one would erase facts the compression never saw.
-    if (proposal.kind === 'compact') {
+    // A compact/revise must still match the entry it was computed against
+    // (§11/M7) — approving a stale one would erase facts it has not seen.
+    if (proposal.kind === 'compact' || proposal.kind === 'revise') {
         const prefixC = getSettings().worlds[ledger.worldId]?.prefix;
-        if (!prefixC || !entity.entryRef) return { ok: false, message: 'entry missing — nothing to compact' };
+        if (!prefixC || !entity.entryRef) return { ok: false, message: 'entry missing — nothing to apply this to' };
         const data = await st.loadBook(bookNameFor(prefixC, entity.entryRef.kind));
         const current = data?.entries?.[String(entity.entryRef.uid)]?.content;
-        if (typeof current !== 'string') return { ok: false, message: 'entry missing — nothing to compact' };
+        if (typeof current !== 'string') return { ok: false, message: 'entry missing — nothing to apply this to' };
         if (contentHash(current) !== proposal.basisHash) {
-            return { ok: false, message: 'entry changed since this compaction was computed — reject it and rerun /ow-compact' };
+            const rerun = proposal.kind === 'compact' ? '/ow-compact' : '/ow-revise';
+            return { ok: false, message: `entry changed since this was computed — reject it and rerun ${rerun}` };
         }
     }
 
@@ -279,7 +280,7 @@ export async function loadCompactDiffs(ledger: Ledger): Promise<Map<string, stri
     if (!prefix) return out;
     const cache = new Map<string, any>();
     for (const proposal of ledger.inbox) {
-        if (proposal.kind !== 'compact' || proposal.status !== 'pending') continue;
+        if ((proposal.kind !== 'compact' && proposal.kind !== 'revise') || proposal.status !== 'pending') continue;
         const entity = ledger.registry[proposal.entityId];
         if (!entity?.entryRef) continue;
         const book = bookNameFor(prefix, entity.entryRef.kind);

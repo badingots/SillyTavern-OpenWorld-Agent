@@ -35,10 +35,11 @@ function proposalCard(ledger: Ledger, p: Proposal, zone: 'pending' | 'recent', d
     const entity = ledger.registry[p.entityId];
     const isMerge = p.kind === 'merge';
     const isCompact = p.kind === 'compact';
+    const isRevise = p.kind === 'revise';
     // Merge labels already read "Loser → Survivor" — that IS the headline.
     const name = isMerge ? p.payload.label : (entity?.canonical ?? p.payload.label);
     const oldLines = diffs.get(p.pid);
-    const body = isCompact && oldLines
+    const body = (isCompact || isRevise) && oldLines
         ? compactDiff(oldLines, p.payload.chronicle)
         : (() => {
             const chronicle = p.payload.chronicle.slice(0, 2).map((l) => `<div style="opacity:.75">· ${esc(l)}</div>`).join('');
@@ -49,9 +50,9 @@ function proposalCard(ledger: Ledger, p: Proposal, zone: 'pending' | 'recent', d
         ? isMerge
             ? `<button class="menu_button" data-ow="approve" data-pid="${p.pid}">⇥ Merge</button>
                <button class="menu_button" data-ow="reject" data-pid="${p.pid}" title="These are different entities — never ask again">✗ Keep separate</button>`
-            : isCompact
-                ? `<button class="menu_button" data-ow="approve" data-pid="${p.pid}">⇣ Compact</button>
-                   <button class="menu_button" data-ow="reject" data-pid="${p.pid}">✗ Keep as is</button>`
+            : isCompact || isRevise
+                ? `<button class="menu_button" data-ow="approve" data-pid="${p.pid}">${isCompact ? '⇣ Compact' : '✓ Apply revision'}</button>
+                   <button class="menu_button" data-ow="reject" data-pid="${p.pid}">${isCompact ? '✗ Keep as is' : '✗ Discard'}</button>`
                 : `<button class="menu_button" data-ow="approve" data-pid="${p.pid}">✓ Approve</button>
                    <button class="menu_button" data-ow="reject" data-pid="${p.pid}">✗ Reject</button>
                    <button class="menu_button" data-ow="blacklist" data-pid="${p.pid}" title="Never propose this entity again">🚫 Never</button>`

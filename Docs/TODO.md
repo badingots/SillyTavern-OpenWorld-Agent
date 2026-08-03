@@ -286,5 +286,29 @@ was the roster, external-edit capture, and stating [CORE] protection.)
 - [ ] Cooperative-card marker not yet exercised live (needs a card that sets
       the V2 extension field — the card-generator skill update produces one)
 
+## M7 — Optional extras (functionally complete, 2026-08-02)
+
+- [x] Per-entry revise (revise.ts, /ow-revise name="X" <instruction>): the
+      model applies the instruction to the parsed entry; result is a `revise`
+      proposal — diff card ("✓ Apply revision / ✗ Discard"), basisHash
+      staleness guard shared with compact, one pending revise per entity
+      (new instruction supersedes), folds as wholesale replacement with the
+      entry's keys carried in the payload (a wholesale fold must never wipe
+      triggers). Live-verified: Role tightened per instruction, nurse lines
+      merged, keys intact, blurb→roster synced
+- [x] Batched merge tie-break (tiebreak.ts, /ow-advise): ONE call judges all
+      pending merges with registry data + entry heads + resolved evidence
+      excerpts; verdicts annotate the cards ("Model advice: likely the SAME
+      (85%) — …") and cache on the registry (tieAdvice) so candidacy's
+      re-derivation keeps them. NEVER decides — merges stay human-only (§5).
+      Live-verified on a seeded drift pair with grounded reasoning
+- [x] `generate_interceptor` pruning: SKIPPED deliberately, closing the M7
+      list. §12's own analysis stands — the hook is contended (MessageSummarize
+      and Multihog both claim it; documented WTracker incompatibility), and
+      adding a third claimant is a compatibility bug presented as a feature.
+      Revisit only if entry injection measurably bloats prompts beyond what
+      M5 compaction controls
+- [x] 128 tests green
+
 Deferred by design: inbox UI wireframe (sketch during M2), i18n, README.
 

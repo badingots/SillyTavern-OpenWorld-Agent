@@ -42,7 +42,10 @@ export function foldEntity(ledger: Ledger, entityId: string): ProposalPayload | 
                 if (base) base.chronicle = [...payload.chronicle];
                 break;
             case 'external-edit':
-                // Captured user edit: replaces content wholesale (§5 Stage 4).
+            case 'revise':
+                // Captured user edit / approved LLM revision: replaces content
+                // wholesale (§5 Stage 4; M7). The payload carries the entry's
+                // keys at proposal time so a wholesale fold can't wipe them.
                 base = structuredClone(payload);
                 break;
             case 'merge':
