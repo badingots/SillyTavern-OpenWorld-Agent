@@ -2,6 +2,7 @@ import { registerCommands } from './commands.js';
 import { JOURNAL_KEY } from './constants.js';
 import { injectStyles } from './display.js';
 import { makeQueue, wireEvents } from './events.js';
+import { mountSettingsDrawer, mountWandButton } from './settings-ui.js';
 import { Journal, type JournalStore } from './journal.js';
 import { log, error, setDebugLogging } from './logger.js';
 import { getSettings } from './settings.js';
@@ -33,7 +34,19 @@ function init(): void {
     wireEvents(journal, queue);
     injectStyles();
 
-    log('OpenWorld Agent initialized (M1). Commands: /ow-status /ow-mode /ow-profile /ow-extract /ow-auto /ow-stop /ow-add /ow-journal /ow-dump /ow-debug');
+    // UI mounts need the DOM; try now and again on APP_READY (whichever comes last wins — both are idempotent).
+    const mountUi = (): void => {
+        try {
+            mountSettingsDrawer(journal, queue);
+            mountWandButton(journal);
+        } catch (e) {
+            error('UI mount failed', e);
+        }
+    };
+    mountUi();
+    st.onEvent('APP_READY', mountUi);
+
+    log('OpenWorld Agent initialized. Drawer in Extensions panel; inbox in the wand menu; /ow-status for diagnostics.');
 }
 
 /**

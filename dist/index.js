@@ -422,6 +422,215 @@ async function syncBookActivation(journal) {
   }
   debug("book activation synced", { boundPrefix, mode: binding?.mode ?? null, desired });
 }
+const KIND_MAP = {
+  NPC: "character",
+  LOC: "location",
+  ITEM: "item",
+  FACTION: "faction",
+  EVENT: "event"
+};
+const HINT_RE = /\((NPC|LOC|ITEM|FACTION|EVENT)(#[A-Za-z0-9_-]{1,16})?\s*:\s*([^)]*)\)/gi;
+const HINT_TEST = /\((NPC|LOC|ITEM|FACTION|EVENT)(#[A-Za-z0-9_-]{1,16})?\s*:/i;
+const hasHints = (text) => HINT_TEST.test(text);
+const norm = (s) => s.toLowerCase().replace(/\s+/g, " ").trim();
+function parseHints(text) {
+  const out = [];
+  const byKey = /* @__PURE__ */ new Map();
+  for (const m of text.matchAll(HINT_RE)) {
+    const kind = KIND_MAP[m[1].toUpperCase()];
+    const segments = m[3].split("|").map((s) => s.trim());
+    const name = segments[0] ?? "";
+    if (!name) continue;
+    const aliases = [];
+    const seen = /* @__PURE__ */ new Set([norm(name)]);
+    for (const a of segments.slice(1)) {
+      if (!a || seen.has(norm(a))) continue;
+      seen.add(norm(a));
+      aliases.push(a);
+    }
+    const key = `${kind}|${norm(name)}`;
+    const existing = byKey.get(key);
+    if (existing) {
+      const have = /* @__PURE__ */ new Set([norm(existing.name), ...existing.aliases.map(norm)]);
+      for (const a of aliases) if (!have.has(norm(a))) {
+        existing.aliases.push(a);
+        have.add(norm(a));
+      }
+    } else {
+      const hint = { kind, name, aliases, id: m[2] ? m[2].slice(1) : null };
+      byKey.set(key, hint);
+      out.push(hint);
+    }
+  }
+  return out;
+}
+function stripHints(text) {
+  return text.replace(/ ?\((?:NPC|LOC|ITEM|FACTION|EVENT)(?:#[A-Za-z0-9_-]{1,16})?\s*:\s*[^)]*\)/gi, "").replace(/[ \t]+([.,;!?])/g, "$1").replace(/[ \t]{2,}/g, " ").replace(/[ \t]+$/gm, "");
+}
+function mergeHints(entities, hints, playerNames2) {
+  const player = new Set(playerNames2.map(norm).filter(Boolean));
+  const out = entities.map((e) => ({ ...e, aliases: [...e.aliases] }));
+  for (const hint of hints) {
+    if (player.has(norm(hint.name))) continue;
+    const hintNames = /* @__PURE__ */ new Set([norm(hint.name), ...hint.aliases.map(norm)]);
+    const target = out.find((e) => [e.name, ...e.aliases].some((n) => hintNames.has(norm(n))));
+    if (target) {
+      target.kind = hint.kind;
+      const have = /* @__PURE__ */ new Set([norm(target.name), ...target.aliases.map(norm)]);
+      for (const a of [hint.name, ...hint.aliases]) {
+        if (!have.has(norm(a)) && !player.has(norm(a))) {
+          target.aliases.push(a);
+          have.add(norm(a));
+        }
+      }
+      if (target.salience === "incidental") target.salience = "notable";
+    } else {
+      out.push({
+        kind: hint.kind,
+        name: hint.name,
+        aliases: hint.aliases.filter((a) => !player.has(norm(a))),
+        salience: "notable",
+        facts: [],
+        relations: []
+      });
+    }
+  }
+  return out;
+}
+function hintsBlock(hints) {
+  if (!hints.length) return "";
+  const lines = hints.map((h) => {
+    const aka = h.aliases.length ? ` (aka ${h.aliases.join(", ")})` : "";
+    return `- ${h.name} [${h.kind}]${aka}`;
+  });
+  return `NARRATOR TAGS (authoritative for kind and names; still extract the facts yourself):
+${lines.join("\n")}`;
+}
+function contentHash(text) {
+  let h = 5381;
+  for (let i = 0; i < text.length; i++) {
+    h = (h << 5) + h ^ text.charCodeAt(i);
+  }
+  return (h >>> 0).toString(16).padStart(8, "0");
+}
+function getRecord(message) {
+  const raw = message?.extra?.[MODULE];
+  if (!raw || typeof raw !== "object" || typeof raw.owMsgId !== "string") return null;
+  return raw;
+}
+function setRecord(message, record) {
+  if (!message.extra) message.extra = {};
+  message.extra[MODULE] = record;
+  mirrorToSwipe(message);
+}
+function clearRecord(message) {
+  if (message.extra) delete message.extra[MODULE];
+  mirrorToSwipe(message);
+}
+function ensureOwMsgId(message) {
+  const existing = getRecord(message)?.owMsgId ?? message.extra?.[`${MODULE}_id`];
+  if (typeof existing === "string" && existing) return existing;
+  const id = msgId();
+  if (!message.extra) message.extra = {};
+  message.extra[`${MODULE}_id`] = id;
+  return id;
+}
+function messageHash(message) {
+  return contentHash(message.mes ?? "");
+}
+function isStale(message, record) {
+  return record.hash !== messageHash(message);
+}
+function isNewSwipe(message) {
+  return typeof message.swipe_id === "number" && Array.isArray(message.swipes) && message.swipe_id === message.swipes.length;
+}
+function mirrorToSwipe(message) {
+  const swipeId = message.swipe_id;
+  if (typeof swipeId !== "number" || !message.swipe_info?.[swipeId]) return;
+  const info = message.swipe_info[swipeId];
+  if (!info.extra) info.extra = {};
+  const blob = message.extra?.[MODULE];
+  if (blob === void 0) delete info.extra[MODULE];
+  else info.extra[MODULE] = structuredClone(blob);
+  const id = message.extra?.[`${MODULE}_id`];
+  if (id !== void 0) info.extra[`${MODULE}_id`] = id;
+}
+const STYLE_ID = "openworld-style";
+const BADGE_CLASS = "ow-badge";
+function injectStyles() {
+  if (document.getElementById(STYLE_ID)) return;
+  const style = document.createElement("style");
+  style.id = STYLE_ID;
+  style.textContent = `
+.${BADGE_CLASS} { font-size: calc(var(--mainFontSize, 1rem) * 0.72); opacity: 0.55; margin-top: 4px; font-style: italic; }
+.${BADGE_CLASS}.ow-error { opacity: 0.8; color: var(--warning, #e57373); font-style: normal; }
+#ow-progress-pill { position: fixed; bottom: 70px; right: 12px; z-index: 4000;
+  background: var(--SmartThemeBlurTintColor, rgba(30,30,30,.9)); color: var(--SmartThemeBodyColor, #ddd);
+  border: 1px solid var(--SmartThemeBorderColor, #555); border-radius: 14px; padding: 4px 12px;
+  font-size: .85em; opacity: .9; pointer-events: none; }
+`;
+  document.head.appendChild(style);
+}
+function badgeText(record) {
+  if (record.error) {
+    return { text: `🌐 extraction failed (${record.error.attempts}): ${record.error.message}`, error: true };
+  }
+  if (record.skipped) {
+    return { text: `🌐 skipped: ${record.skipped}`, error: false };
+  }
+  const entities = record.entities ?? [];
+  if (!entities.length) return { text: "🌐 no entities", error: false };
+  const names = entities.slice(0, 4).map((e) => e.name);
+  const more = entities.length > names.length ? ` +${entities.length - names.length}` : "";
+  return { text: `🌐 ${names.join(" · ")}${more}`, error: false };
+}
+function stripHintsInDom(index, message) {
+  if (!hasHints(message.mes)) return;
+  const el = document.querySelector(`div.mes[mesid="${index}"] .mes_text`);
+  if (!el) return;
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+  for (const node of nodes) {
+    const stripped = stripHints(node.nodeValue ?? "");
+    if (stripped !== node.nodeValue) node.nodeValue = stripped;
+  }
+}
+function refreshMessage(index, message) {
+  stripHintsInDom(index, message);
+  const mes = document.querySelector(`div.mes[mesid="${index}"] .mes_block`);
+  if (!mes) return;
+  let badge = mes.querySelector(`.${BADGE_CLASS}`);
+  const record = getRecord(message);
+  if (!record) {
+    badge?.remove();
+    return;
+  }
+  if (!badge) {
+    badge = document.createElement("div");
+    badge.className = BADGE_CLASS;
+    mes.appendChild(badge);
+  }
+  const { text, error: error2 } = badgeText(record);
+  badge.textContent = text;
+  badge.classList.toggle("ow-error", error2);
+}
+function refreshAll() {
+  const chat$1 = chat();
+  for (let i = 0; i < chat$1.length; i++) refreshMessage(i, chat$1[i]);
+}
+function showProgressPill(text) {
+  let el = document.getElementById("ow-progress-pill");
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "ow-progress-pill";
+    document.body.appendChild(el);
+  }
+  el.textContent = text;
+}
+function hideProgressPill() {
+  document.getElementById("ow-progress-pill")?.remove();
+}
 function checkInclusion(message, settings) {
   if (!message || typeof message.mes !== "string") return { ok: false, reason: "malformed" };
   if (message.is_system) return { ok: false, reason: "system" };
@@ -536,13 +745,6 @@ function newFacts(candidates, existingLines, threshold = 0.6) {
     if (norm2.length < 8) return false;
     return !existingLines.some((line) => jaccardSimilarity(norm2, line) >= threshold);
   });
-}
-function contentHash(text) {
-  let h = 5381;
-  for (let i = 0; i < text.length; i++) {
-    h = (h << 5) + h ^ text.charCodeAt(i);
-  }
-  return (h >>> 0).toString(16).padStart(8, "0");
 }
 const normalize$2 = (s) => s.toLowerCase().replace(/\s+/g, " ").trim();
 function createEntity(ledger2, input) {
@@ -1161,10 +1363,11 @@ async function captureExternalEdit(ledger2, entity, prefix, beforeMs, journal) {
   });
   journal.record("external_edit_captured", { entityId: entity.id, book, uid: entity.entryRef.uid });
 }
-async function approveProposal(ledger2, pid, journal) {
+async function approveProposal(ledger2, pid, journal, decidedPayload) {
   if (getMode() !== "on") return { ok: false, message: `blocked: mode is ${getMode()}` };
   const proposal = pendingProposal(ledger2, pid);
   if (!proposal) return { ok: false, message: "proposal not pending" };
+  if (decidedPayload) proposal.decidedPayload = decidedPayload;
   const entity = ledger2.registry[proposal.entityId];
   if (!entity) return { ok: false, message: "entity missing from registry" };
   if (proposal.kind === "compact" || proposal.kind === "revise") {
@@ -1363,48 +1566,6 @@ async function loadEntryLines(ledger2) {
   }
   return out;
 }
-function getRecord(message) {
-  const raw = message?.extra?.[MODULE];
-  if (!raw || typeof raw !== "object" || typeof raw.owMsgId !== "string") return null;
-  return raw;
-}
-function setRecord(message, record) {
-  if (!message.extra) message.extra = {};
-  message.extra[MODULE] = record;
-  mirrorToSwipe(message);
-}
-function clearRecord(message) {
-  if (message.extra) delete message.extra[MODULE];
-  mirrorToSwipe(message);
-}
-function ensureOwMsgId(message) {
-  const existing = getRecord(message)?.owMsgId ?? message.extra?.[`${MODULE}_id`];
-  if (typeof existing === "string" && existing) return existing;
-  const id = msgId();
-  if (!message.extra) message.extra = {};
-  message.extra[`${MODULE}_id`] = id;
-  return id;
-}
-function messageHash(message) {
-  return contentHash(message.mes ?? "");
-}
-function isStale(message, record) {
-  return record.hash !== messageHash(message);
-}
-function isNewSwipe(message) {
-  return typeof message.swipe_id === "number" && Array.isArray(message.swipes) && message.swipe_id === message.swipes.length;
-}
-function mirrorToSwipe(message) {
-  const swipeId = message.swipe_id;
-  if (typeof swipeId !== "number" || !message.swipe_info?.[swipeId]) return;
-  const info = message.swipe_info[swipeId];
-  if (!info.extra) info.extra = {};
-  const blob = message.extra?.[MODULE];
-  if (blob === void 0) delete info.extra[MODULE];
-  else info.extra[MODULE] = structuredClone(blob);
-  const id = message.extra?.[`${MODULE}_id`];
-  if (id !== void 0) info.extra[`${MODULE}_id`] = id;
-}
 function gatherObservations() {
   const chatId = currentChatId() ?? "unknown";
   const out = [];
@@ -1468,7 +1629,15 @@ async function runCandidacyPipeline(journal, opts = {}) {
     manual: !!opts.manual
   });
   if (!save.ok) return "⚠ candidacy ran but the ledger save failed (§13.3)";
+  notifyPending(ledger2.worldId, result.pending.length, !!opts.manual);
   return `${result.pending.length} pending proposal(s) (${result.newEntityIds.length} new entities, ${result.withdrawnPids.length} withdrawn)`;
+}
+const lastNotified = /* @__PURE__ */ new Map();
+function notifyPending(worldId2, pending, manual) {
+  const last = lastNotified.get(worldId2) ?? 0;
+  lastNotified.set(worldId2, pending);
+  if (manual || pending <= last) return;
+  toast("info", `OpenWorld: ${pending} proposal(s) waiting — wand menu → OpenWorld Inbox`);
 }
 class ExtractionQueue {
   #pending = [];
@@ -1627,14 +1796,14 @@ async function startBackfill(journal, queue) {
   const estimate = estimateBackfill(chat(), settings.extraction, settings.backfill.packSize, Date.now());
   if (estimate.work.length === 0) return "nothing to backfill — every eligible message already has a record";
   const kTokens = (estimate.tokens / 1e3).toFixed(estimate.tokens >= 1e4 ? 0 : 1);
-  const html = `<div style="text-align:left">
+  const html2 = `<div style="text-align:left">
         <h3>OpenWorld Backfill</h3>
         <p><b>${estimate.work.length}</b> eligible message(s) · <b>${estimate.packs.length}</b> request(s) · ~<b>${kTokens}k</b> tokens</p>
         <p style="opacity:.75">Runs newest-first — stopping early (/ow-stop) keeps what's done.
         Proposals arrive once, when the run finishes.</p>
     </div>`;
   const c = ctx();
-  const answer = await c.callGenericPopup(html, c.POPUP_TYPE?.CONFIRM ?? 2, "", { okButton: "Start backfill", cancelButton: "Cancel" });
+  const answer = await c.callGenericPopup(html2, c.POPUP_TYPE?.CONFIRM ?? 2, "", { okButton: "Start backfill", cancelButton: "Cancel" });
   if (answer !== 1 && answer !== true) {
     journal.record("backfill_declined", { work: estimate.work.length });
     return "backfill cancelled";
@@ -1648,7 +1817,9 @@ async function startBackfill(journal, queue) {
   journal.record("backfill_started", { work: estimate.work.length, packs: estimate.packs.length, added, estTokens: estimate.tokens });
   echoSystem(`Backfill started: ${estimate.work.length} message(s) in ${estimate.packs.length} request(s), newest first. /ow-stop to end early.`);
   if (poll) clearInterval(poll);
+  showProgressPill(`⏪ Backfill 0/${startedWork}`);
   poll = setInterval(() => {
+    showProgressPill(`⏪ Backfill ${Math.max(0, startedWork - queue.size)}/${startedWork}`);
     if (queue.size === 0) void finishBackfill(journal).catch((e) => error("backfill finalize failed", e));
   }, 2e3);
   return `backfilling ${estimate.work.length} message(s)`;
@@ -1660,6 +1831,7 @@ async function finishBackfill(journal) {
     clearInterval(poll);
     poll = null;
   }
+  hideProgressPill();
   const settings = getSettings();
   const remaining = deriveWorkList(chat(), { ...settings.extraction, maxLookback: 0 }, Date.now()).work.length;
   const done = Math.max(0, startedWork - remaining);
@@ -1674,6 +1846,7 @@ function cancelBackfill(journal, reason) {
     clearInterval(poll);
     poll = null;
   }
+  hideProgressPill();
   journal.record("backfill_cancelled", { reason });
 }
 var _a$1;
@@ -1820,7 +1993,7 @@ function mergeDefs(...defs) {
   }
   return Object.defineProperties({}, mergedDescriptors);
 }
-function esc$1(str) {
+function esc$2(str) {
   return JSON.stringify(str);
 }
 function slugify(input) {
@@ -3441,7 +3614,7 @@ const $ZodObjectJIT = /* @__PURE__ */ $constructor("$ZodObjectJIT", (inst, def) 
     const doc = new Doc(["shape", "payload", "ctx"]);
     const normalized = _normalized.value;
     const parseStr = (key) => {
-      const k = esc$1(key);
+      const k = esc$2(key);
       return `shape[${k}]._zod.run({ value: input[${k}], issues: [] }, ctx)`;
     };
     doc.write(`const input = payload.value;`);
@@ -3453,7 +3626,7 @@ const $ZodObjectJIT = /* @__PURE__ */ $constructor("$ZodObjectJIT", (inst, def) 
     doc.write(`const newResult = {};`);
     for (const key of normalized.keys) {
       const id = ids[key];
-      const k = esc$1(key);
+      const k = esc$2(key);
       const schema = shape[key];
       const isOptionalIn = schema?._zod?.optin === "optional";
       const isOptionalOut = schema?._zod?.optout === "optional";
@@ -6126,150 +6299,6 @@ async function runCompaction(journal) {
   if (!save.ok) return "⚠ compaction ran but the ledger save failed (§13.3)";
   return `${proposed} compact proposal(s) filed (${flagged.length} entries over threshold) — review in /ow-inbox`;
 }
-const KIND_MAP = {
-  NPC: "character",
-  LOC: "location",
-  ITEM: "item",
-  FACTION: "faction",
-  EVENT: "event"
-};
-const HINT_RE = /\((NPC|LOC|ITEM|FACTION|EVENT)(#[A-Za-z0-9_-]{1,16})?\s*:\s*([^)]*)\)/gi;
-const HINT_TEST = /\((NPC|LOC|ITEM|FACTION|EVENT)(#[A-Za-z0-9_-]{1,16})?\s*:/i;
-const hasHints = (text) => HINT_TEST.test(text);
-const norm = (s) => s.toLowerCase().replace(/\s+/g, " ").trim();
-function parseHints(text) {
-  const out = [];
-  const byKey = /* @__PURE__ */ new Map();
-  for (const m of text.matchAll(HINT_RE)) {
-    const kind = KIND_MAP[m[1].toUpperCase()];
-    const segments = m[3].split("|").map((s) => s.trim());
-    const name = segments[0] ?? "";
-    if (!name) continue;
-    const aliases = [];
-    const seen = /* @__PURE__ */ new Set([norm(name)]);
-    for (const a of segments.slice(1)) {
-      if (!a || seen.has(norm(a))) continue;
-      seen.add(norm(a));
-      aliases.push(a);
-    }
-    const key = `${kind}|${norm(name)}`;
-    const existing = byKey.get(key);
-    if (existing) {
-      const have = /* @__PURE__ */ new Set([norm(existing.name), ...existing.aliases.map(norm)]);
-      for (const a of aliases) if (!have.has(norm(a))) {
-        existing.aliases.push(a);
-        have.add(norm(a));
-      }
-    } else {
-      const hint = { kind, name, aliases, id: m[2] ? m[2].slice(1) : null };
-      byKey.set(key, hint);
-      out.push(hint);
-    }
-  }
-  return out;
-}
-function stripHints(text) {
-  return text.replace(/ ?\((?:NPC|LOC|ITEM|FACTION|EVENT)(?:#[A-Za-z0-9_-]{1,16})?\s*:\s*[^)]*\)/gi, "").replace(/[ \t]+([.,;!?])/g, "$1").replace(/[ \t]{2,}/g, " ").replace(/[ \t]+$/gm, "");
-}
-function mergeHints(entities, hints, playerNames2) {
-  const player = new Set(playerNames2.map(norm).filter(Boolean));
-  const out = entities.map((e) => ({ ...e, aliases: [...e.aliases] }));
-  for (const hint of hints) {
-    if (player.has(norm(hint.name))) continue;
-    const hintNames = /* @__PURE__ */ new Set([norm(hint.name), ...hint.aliases.map(norm)]);
-    const target = out.find((e) => [e.name, ...e.aliases].some((n) => hintNames.has(norm(n))));
-    if (target) {
-      target.kind = hint.kind;
-      const have = /* @__PURE__ */ new Set([norm(target.name), ...target.aliases.map(norm)]);
-      for (const a of [hint.name, ...hint.aliases]) {
-        if (!have.has(norm(a)) && !player.has(norm(a))) {
-          target.aliases.push(a);
-          have.add(norm(a));
-        }
-      }
-      if (target.salience === "incidental") target.salience = "notable";
-    } else {
-      out.push({
-        kind: hint.kind,
-        name: hint.name,
-        aliases: hint.aliases.filter((a) => !player.has(norm(a))),
-        salience: "notable",
-        facts: [],
-        relations: []
-      });
-    }
-  }
-  return out;
-}
-function hintsBlock(hints) {
-  if (!hints.length) return "";
-  const lines = hints.map((h) => {
-    const aka = h.aliases.length ? ` (aka ${h.aliases.join(", ")})` : "";
-    return `- ${h.name} [${h.kind}]${aka}`;
-  });
-  return `NARRATOR TAGS (authoritative for kind and names; still extract the facts yourself):
-${lines.join("\n")}`;
-}
-const STYLE_ID = "openworld-style";
-const BADGE_CLASS = "ow-badge";
-function injectStyles() {
-  if (document.getElementById(STYLE_ID)) return;
-  const style = document.createElement("style");
-  style.id = STYLE_ID;
-  style.textContent = `
-.${BADGE_CLASS} { font-size: calc(var(--mainFontSize, 1rem) * 0.72); opacity: 0.55; margin-top: 4px; font-style: italic; }
-.${BADGE_CLASS}.ow-error { opacity: 0.8; color: var(--warning, #e57373); font-style: normal; }
-`;
-  document.head.appendChild(style);
-}
-function badgeText(record) {
-  if (record.error) {
-    return { text: `🌐 extraction failed (${record.error.attempts}): ${record.error.message}`, error: true };
-  }
-  if (record.skipped) {
-    return { text: `🌐 skipped: ${record.skipped}`, error: false };
-  }
-  const entities = record.entities ?? [];
-  if (!entities.length) return { text: "🌐 no entities", error: false };
-  const names = entities.slice(0, 4).map((e) => e.name);
-  const more = entities.length > names.length ? ` +${entities.length - names.length}` : "";
-  return { text: `🌐 ${names.join(" · ")}${more}`, error: false };
-}
-function stripHintsInDom(index, message) {
-  if (!hasHints(message.mes)) return;
-  const el = document.querySelector(`div.mes[mesid="${index}"] .mes_text`);
-  if (!el) return;
-  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-  const nodes = [];
-  while (walker.nextNode()) nodes.push(walker.currentNode);
-  for (const node of nodes) {
-    const stripped = stripHints(node.nodeValue ?? "");
-    if (stripped !== node.nodeValue) node.nodeValue = stripped;
-  }
-}
-function refreshMessage(index, message) {
-  stripHintsInDom(index, message);
-  const mes = document.querySelector(`div.mes[mesid="${index}"] .mes_block`);
-  if (!mes) return;
-  let badge = mes.querySelector(`.${BADGE_CLASS}`);
-  const record = getRecord(message);
-  if (!record) {
-    badge?.remove();
-    return;
-  }
-  if (!badge) {
-    badge = document.createElement("div");
-    badge.className = BADGE_CLASS;
-    mes.appendChild(badge);
-  }
-  const { text, error: error2 } = badgeText(record);
-  badge.textContent = text;
-  badge.classList.toggle("ow-error", error2);
-}
-function refreshAll() {
-  const chat$1 = chat();
-  for (let i = 0; i < chat$1.length; i++) refreshMessage(i, chat$1[i]);
-}
 const PRONOUNS = /* @__PURE__ */ new Set(["he", "she", "they", "you", "it", "him", "her", "his", "hers", "them", "i", "me", "we", "us"]);
 const normalize = (s) => s.toLowerCase().replace(/\s+/g, " ").trim();
 function postprocessEntities(response, playerNames2) {
@@ -6968,14 +6997,14 @@ ${excerpts.map((e) => `  > ${e}`).join("\n")}` : ""
   journal.record("tiebreak_advised", { pairs: merges.length, advised, saved: save.ok });
   return `${advised}/${merges.length} merge proposal(s) annotated — the decision stays yours (/ow-inbox)`;
 }
-const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const esc$1 = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 function compactDiff(oldLines, newLines, cap = 5) {
   const oldSet = new Set(oldLines);
   const newSet = new Set(newLines);
   const removed = oldLines.filter((l) => !newSet.has(l));
   const added = newLines.filter((l) => !oldSet.has(l));
   const side = (lines, sign, color) => {
-    const shown = lines.slice(0, cap).map((l) => `<div style="color:${color}">${sign} ${esc(l)}</div>`).join("");
+    const shown = lines.slice(0, cap).map((l) => `<div style="color:${color}">${sign} ${esc$1(l)}</div>`).join("");
     const more = lines.length > cap ? `<div style="opacity:.5">… ${sign}${lines.length - cap} more</div>` : "";
     return shown + more;
   };
@@ -6992,21 +7021,22 @@ function proposalCard(ledger2, p, zone, diffs) {
   const name = isMerge ? p.payload.label : entity?.canonical ?? p.payload.label;
   const oldLines = diffs.get(p.pid);
   const body = (isCompact || isRevise) && oldLines ? compactDiff(oldLines, p.payload.chronicle) : (() => {
-    const chronicle = p.payload.chronicle.slice(0, 2).map((l) => `<div style="opacity:.75">· ${esc(l)}</div>`).join("");
+    const chronicle = p.payload.chronicle.slice(0, 2).map((l) => `<div style="opacity:.75">· ${esc$1(l)}</div>`).join("");
     const more = p.payload.chronicle.length > 2 ? `<div style="opacity:.5">… +${p.payload.chronicle.length - 2} more</div>` : "";
     return `<div style="font-size:.85em; margin:4px 0">${chronicle}${more}</div>`;
   })();
   const buttons = zone === "pending" ? isMerge ? `<button class="menu_button" data-ow="approve" data-pid="${p.pid}">⇥ Merge</button>
                <button class="menu_button" data-ow="reject" data-pid="${p.pid}" title="These are different entities — never ask again">✗ Keep separate</button>` : isCompact || isRevise ? `<button class="menu_button" data-ow="approve" data-pid="${p.pid}">${isCompact ? "⇣ Compact" : "✓ Apply revision"}</button>
                    <button class="menu_button" data-ow="reject" data-pid="${p.pid}">${isCompact ? "✗ Keep as is" : "✗ Discard"}</button>` : `<button class="menu_button" data-ow="approve" data-pid="${p.pid}">✓ Approve</button>
+                   <button class="menu_button" data-ow="edit" data-pid="${p.pid}" title="Edit before approving">✎ Edit</button>
                    <button class="menu_button" data-ow="reject" data-pid="${p.pid}">✗ Reject</button>
                    <button class="menu_button" data-ow="blacklist" data-pid="${p.pid}" title="Never propose this entity again">🚫 Never</button>` : (p.status === "approved" || p.status === "auto-approved") && !isMerge ? `<button class="menu_button" data-ow="revert" data-pid="${p.pid}">↩ Revert</button>` : "";
   const statusTag = zone === "recent" ? ` <small style="opacity:.6">[${p.status}]</small>` : "";
-  const keysLine = p.payload.keys.length ? `<div style="font-size:.85em; margin:4px 0">keys: ${esc(p.payload.keys.join(", "))}</div>` : "";
+  const keysLine = p.payload.keys.length ? `<div style="font-size:.85em; margin:4px 0">keys: ${esc$1(p.payload.keys.join(", "))}</div>` : "";
   return `<div style="border:1px solid var(--SmartThemeBorderColor,#444); border-radius:6px; padding:8px 10px; margin:6px 0">
-        <div><b>${esc(name)}</b> <small>[${p.payload.kind}] ${p.kind}${statusTag} · evidence: ${p.evidence.length} msg(s)</small></div>
+        <div><b>${esc$1(name)}</b> <small>[${p.payload.kind}] ${p.kind}${statusTag} · evidence: ${p.evidence.length} msg(s)</small></div>
         ${keysLine}
-        ${Object.entries(p.payload.core).map(([k, v]) => `<div style="font-size:.85em">${esc(k)}: ${esc(v)}</div>`).join("")}
+        ${Object.entries(p.payload.core).map(([k, v]) => `<div style="font-size:.85em">${esc$1(k)}: ${esc$1(v)}</div>`).join("")}
         ${body}
         <div style="display:flex; gap:6px; margin-top:6px">${buttons}</div>
     </div>`;
@@ -7015,12 +7045,46 @@ function render(ledger2, diffs) {
   const pending = ledger2.inbox.filter((p) => p.status === "pending");
   const recent = ledger2.inbox.filter((p) => p.status !== "pending").sort((a, b) => (b.decidedAt ?? 0) - (a.decidedAt ?? 0)).slice(0, 10);
   return `<div style="text-align:left; max-height:70vh; overflow-y:auto">
-        <h3>OpenWorld Inbox — ${esc(ledger2.displayName)}</h3>
+        <h3>OpenWorld Inbox — ${esc$1(ledger2.displayName)}</h3>
         <h4>Needs decision (${pending.length})</h4>
         ${pending.map((p) => proposalCard(ledger2, p, "pending", diffs)).join("") || '<p style="opacity:.6">Nothing pending. Chat a while, or /ow-extract then /ow-candidacy.</p>'}
         <h4>Recently decided</h4>
         ${recent.map((p) => proposalCard(ledger2, p, "recent", diffs)).join("") || '<p style="opacity:.6">No history yet.</p>'}
     </div>`;
+}
+function showEditForm(card, p) {
+  if (card.querySelector(".ow-edit-form")) return;
+  const roleValue = p.payload.core["Role"] ?? "";
+  const form = document.createElement("div");
+  form.className = "ow-edit-form";
+  form.innerHTML = `
+        <div style="display:grid; gap:4px; margin:6px 0; font-size:.9em">
+            <label>Name <input class="text_pole" data-owf="label" value="${esc$1(p.payload.label)}"></label>
+            <label>Keys (comma-separated) <input class="text_pole" data-owf="keys" value="${esc$1(p.payload.keys.join(", "))}"></label>
+            <label>Role <input class="text_pole" data-owf="role" value="${esc$1(roleValue)}"></label>
+            <label>Chronicle (one fact per line)
+                <textarea class="text_pole" data-owf="chronicle" rows="6">${esc$1(p.payload.chronicle.join("\n"))}</textarea>
+            </label>
+            <div style="display:flex; gap:6px">
+                <button class="menu_button" data-ow="editsave" data-pid="${p.pid}">✓ Save &amp; approve</button>
+                <button class="menu_button" data-ow="editcancel" data-pid="${p.pid}">Cancel</button>
+            </div>
+        </div>`;
+  card.appendChild(form);
+}
+function collectEditForm(card, p) {
+  const get = (name) => card.querySelector(`[data-owf="${name}"]`)?.value ?? "";
+  const core = { ...p.payload.core };
+  const role = get("role").trim();
+  if (role) core["Role"] = role;
+  else delete core["Role"];
+  return {
+    ...p.payload,
+    label: get("label").trim() || p.payload.label,
+    keys: get("keys").split(",").map((k) => k.trim()).filter(Boolean).slice(0, 6),
+    core,
+    chronicle: get("chronicle").split("\n").map((l) => l.trim()).filter(Boolean)
+  };
 }
 async function openInbox(journal) {
   const binding = getBinding();
@@ -7028,21 +7092,39 @@ async function openInbox(journal) {
   if (!ledger2) return "No world bound to this chat yet — nothing to review.";
   const container = document.createElement("div");
   container.innerHTML = render(ledger2, await loadCompactDiffs(ledger2));
+  let current = ledger2;
   container.addEventListener("click", (ev) => {
     const btn = ev.target.closest("[data-ow]");
     if (!btn) return;
     ev.preventDefault();
     const pid = btn.dataset.pid;
     const action = btn.dataset.ow;
+    const card = btn.closest('div[style*="border"]');
+    if (action === "edit" || action === "editcancel") {
+      const proposal = current.inbox.find((p) => p.pid === pid);
+      if (action === "edit" && card && proposal) showEditForm(card, proposal);
+      if (action === "editcancel") card?.querySelector(".ow-edit-form")?.remove();
+      return;
+    }
     btn.setAttribute("disabled", "true");
     void (async () => {
       const fresh = binding?.worldId ? await loadLedger(binding.worldId) : null;
       if (!fresh) return;
-      const op = action === "approve" ? approveProposal : action === "reject" ? rejectProposal : action === "blacklist" ? blacklistEntity : revertProposal;
-      const result = await op(fresh, pid, journal);
+      let result;
+      if (action === "editsave") {
+        const proposal = fresh.inbox.find((p) => p.pid === pid);
+        if (!proposal || !card) return;
+        result = await approveProposal(fresh, pid, journal, collectEditForm(card, proposal));
+      } else {
+        const op = action === "approve" ? approveProposal : action === "reject" ? rejectProposal : action === "blacklist" ? blacklistEntity : revertProposal;
+        result = await op(fresh, pid, journal);
+      }
       toast(result.ok ? "success" : "error", result.message);
       const reloaded = binding?.worldId ? await loadLedger(binding.worldId) : null;
-      if (reloaded) container.innerHTML = render(reloaded, await loadCompactDiffs(reloaded));
+      if (reloaded) {
+        current = reloaded;
+        container.innerHTML = render(reloaded, await loadCompactDiffs(reloaded));
+      }
     })();
   });
   const c = ctx();
@@ -7365,6 +7447,215 @@ ${result}`);
     }
   });
 }
+const ROOT_ID = "openworld_settings";
+const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+function numRow(id, label, title) {
+  return `<label class="flex-container alignItemsCenter" title="${esc(title)}" style="justify-content:space-between; margin:2px 0">
+        <span>${esc(label)}</span>
+        <input type="number" id="${id}" class="text_pole" style="width:5em; text-align:right">
+    </label>`;
+}
+function checkRow(id, label, title) {
+  return `<label class="checkbox_label" title="${esc(title)}"><input type="checkbox" id="${id}"><span>${esc(label)}</span></label>`;
+}
+const section = (title, body) => `<div style="margin-top:8px"><b style="opacity:.8">${esc(title)}</b>${body}</div>`;
+function html() {
+  return `<div class="inline-drawer">
+        <div class="inline-drawer-toggle inline-drawer-header">
+            <b>OpenWorld Agent</b>
+            <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+        </div>
+        <div class="inline-drawer-content">
+            <div style="margin:4px 0">
+                <label class="flex-container alignItemsCenter" style="justify-content:space-between">
+                    <span>Extraction profile</span>
+                    <select id="ow_profile" class="text_pole" style="width:12em"></select>
+                </label>
+            </div>
+
+            ${section("This chat", `
+                <label class="flex-container alignItemsCenter" style="justify-content:space-between; margin:2px 0">
+                    <span>Mode</span>
+                    <select id="ow_chat_mode" class="text_pole" style="width:12em">
+                        <option value="on">on</option>
+                        <option value="read-only">read-only</option>
+                        <option value="off">off</option>
+                    </select>
+                </label>
+                <div id="ow_chat_world" style="font-size:.85em; opacity:.7"></div>
+                <div class="flex-container" style="gap:6px; margin-top:6px; flex-wrap:wrap">
+                    <div class="menu_button" id="ow_btn_inbox" title="Review pending proposals">📥 Inbox</div>
+                    <div class="menu_button" id="ow_btn_extract" title="Run an extraction scan now">🌐 Extract</div>
+                    <div class="menu_button" id="ow_btn_backfill" title="Extract the whole history (estimate first)">⏪ Backfill</div>
+                    <div class="menu_button" id="ow_btn_compact" title="Propose compaction for bloated entries">⇣ Compact</div>
+                </div>`)}
+
+            ${section("Extraction", `
+                ${checkRow("ow_autoExtract", "Auto-extract new messages", "Watch the chat and extract automatically")}
+                ${checkRow("ow_includeUser", "Include user messages", "Off by default: the narrator usually echoes what matters")}
+                ${numRow("ow_minChars", "Min message length (chars)", "Shorter messages are skipped")}
+                ${numRow("ow_lag", "Lag (messages)", "Let a message settle before spending on it")}
+                ${numRow("ow_maxLookback", "Max lookback", "Auto-scan depth cap; deeper needs Backfill. 0 = unbounded")}
+                ${numRow("ow_triggerThreshold", "Trigger threshold", "Wait for N pending messages before extracting")}`)}
+
+            ${section("Candidacy", `
+                ${numRow("ow_minEvidence", "Min evidence (messages)", "Promote after N distinct messages of evidence")}
+                ${checkRow("ow_centralAtOne", "Central promotes at 1", "Entities marked central need only one mention")}
+                ${numRow("ow_rejectCooldown", "Reject cooldown", "A rejected entity may re-propose after N further mentions")}
+                ${numRow("ow_maxInbox", "Max pending proposals", "Inbox cap; lowest-priority held back")}`)}
+
+            ${section("Backfill", `
+                ${numRow("ow_packSize", "Messages per request", "Request packing (cost saver); live extraction stays at 1")}
+                ${numRow("ow_bfParallel", "Parallel requests", "Backfill worker pool")}`)}
+
+            ${section("Compaction", `
+                ${numRow("ow_tokenThreshold", "Flag entries over (tokens)", "Entries above this estimate are offered compaction")}
+                ${numRow("ow_maxPerRun", "Max entries per run", "Bound the LLM spend per /ow-compact")}`)}
+
+            ${section("General", `
+                <label class="flex-container alignItemsCenter" style="justify-content:space-between; margin:2px 0">
+                    <span title="Default mode for chats that have no binding yet">New chats start</span>
+                    <select id="ow_enableInNewChats" class="text_pole" style="width:12em">
+                        <option value="on">on</option>
+                        <option value="read-only">read-only</option>
+                        <option value="off">off</option>
+                    </select>
+                </label>
+                ${checkRow("ow_debugMode", "Debug logging", "Verbose console logging")}`)}
+        </div>
+    </div>`;
+}
+function bindNum(q, id, get, set) {
+  const el = q(id);
+  el.value = String(get());
+  el.addEventListener("input", () => {
+    const v = Number(el.value);
+    if (Number.isFinite(v)) {
+      set(v);
+      saveSettings();
+    }
+  });
+}
+function bindCheck(q, id, get, set) {
+  const el = q(id);
+  el.checked = get();
+  el.addEventListener("change", () => {
+    set(el.checked);
+    saveSettings();
+  });
+}
+function syncChatSection(root) {
+  const modeSel = root.querySelector("#ow_chat_mode");
+  if (modeSel) modeSel.value = getMode();
+  const worldDiv = root.querySelector("#ow_chat_world");
+  if (worldDiv) {
+    const settings = getSettings();
+    const binding = chatMetadata()?.openworld;
+    const world = binding?.worldId ? settings.worlds[binding.worldId] : null;
+    worldDiv.textContent = world ? `World: ${world.displayName} (prefix ${world.prefix})` : "No world bound yet — minted on first write.";
+  }
+}
+function mountSettingsDrawer(journal, queue) {
+  if (document.getElementById(ROOT_ID)) return;
+  const host = document.getElementById("extensions_settings2") ?? document.getElementById("extensions_settings");
+  if (!host) return;
+  const root = document.createElement("div");
+  root.id = ROOT_ID;
+  root.innerHTML = html();
+  host.appendChild(root);
+  const settings = getSettings();
+  const q = (id) => root.querySelector(`#${id}`);
+  const profileSel = root.querySelector("#ow_profile");
+  profileSel.innerHTML = `<option value="">— none —</option>` + connectionProfiles().map((p) => `<option value="${esc(p.id)}">${esc(p.name ?? p.id)}</option>`).join("");
+  profileSel.value = settings.extraction.profileId;
+  profileSel.addEventListener("change", () => {
+    settings.extraction.profileId = profileSel.value;
+    saveSettings();
+    journal.record("profile_set", { profile: profileSel.selectedOptions[0]?.textContent ?? profileSel.value, via: "drawer" });
+  });
+  bindCheck(q, "ow_autoExtract", () => settings.extraction.autoExtract, (v) => {
+    settings.extraction.autoExtract = v;
+  });
+  bindCheck(q, "ow_includeUser", () => settings.extraction.includeUser, (v) => {
+    settings.extraction.includeUser = v;
+  });
+  bindNum(q, "ow_minChars", () => settings.extraction.minChars, (v) => {
+    settings.extraction.minChars = v;
+  });
+  bindNum(q, "ow_lag", () => settings.extraction.lag, (v) => {
+    settings.extraction.lag = v;
+  });
+  bindNum(q, "ow_maxLookback", () => settings.extraction.maxLookback, (v) => {
+    settings.extraction.maxLookback = v;
+  });
+  bindNum(q, "ow_triggerThreshold", () => settings.extraction.triggerThreshold, (v) => {
+    settings.extraction.triggerThreshold = v;
+  });
+  bindNum(q, "ow_minEvidence", () => settings.candidacy.minEvidence, (v) => {
+    settings.candidacy.minEvidence = v;
+  });
+  bindCheck(q, "ow_centralAtOne", () => settings.candidacy.centralAtOne, (v) => {
+    settings.candidacy.centralAtOne = v;
+  });
+  bindNum(q, "ow_rejectCooldown", () => settings.candidacy.rejectCooldown, (v) => {
+    settings.candidacy.rejectCooldown = v;
+  });
+  bindNum(q, "ow_maxInbox", () => settings.candidacy.maxInbox, (v) => {
+    settings.candidacy.maxInbox = v;
+  });
+  bindNum(q, "ow_packSize", () => settings.backfill.packSize, (v) => {
+    settings.backfill.packSize = v;
+  });
+  bindNum(q, "ow_bfParallel", () => settings.backfill.parallel, (v) => {
+    settings.backfill.parallel = v;
+  });
+  bindNum(q, "ow_tokenThreshold", () => settings.compaction.tokenThreshold, (v) => {
+    settings.compaction.tokenThreshold = v;
+  });
+  bindNum(q, "ow_maxPerRun", () => settings.compaction.maxPerRun, (v) => {
+    settings.compaction.maxPerRun = v;
+  });
+  const newChats = root.querySelector("#ow_enableInNewChats");
+  newChats.value = settings.enableInNewChats;
+  newChats.addEventListener("change", () => {
+    settings.enableInNewChats = newChats.value;
+    saveSettings();
+  });
+  bindCheck(q, "ow_debugMode", () => settings.debugMode, (v) => {
+    settings.debugMode = v;
+    setDebugLogging(v);
+  });
+  const modeSel = root.querySelector("#ow_chat_mode");
+  modeSel.addEventListener("change", () => {
+    setMode(modeSel.value);
+    journal.record("mode_set", { mode: modeSel.value, via: "drawer" });
+  });
+  root.querySelector("#ow_btn_inbox").addEventListener("click", () => void openInbox(journal));
+  root.querySelector("#ow_btn_extract").addEventListener("click", () => {
+    void runScan(journal, queue, { manual: true }).then((r) => toast("info", `Extraction: ${r}`));
+  });
+  root.querySelector("#ow_btn_backfill").addEventListener("click", () => {
+    void startBackfill(journal, queue).then((r) => toast("info", `Backfill: ${r}`));
+  });
+  root.querySelector("#ow_btn_compact").addEventListener("click", () => {
+    void runCompaction(journal).then((r) => toast("info", `Compaction: ${r}`));
+  });
+  root.querySelector(".inline-drawer-toggle").addEventListener("click", () => syncChatSection(root));
+  onEvent("CHAT_CHANGED", () => syncChatSection(root));
+  syncChatSection(root);
+}
+function mountWandButton(journal) {
+  if (document.getElementById("ow_wand_inbox")) return;
+  const menu = document.getElementById("extensionsMenu");
+  if (!menu) return;
+  const item = document.createElement("div");
+  item.id = "ow_wand_inbox";
+  item.className = "list-group-item flex-container flexGap5 interactable";
+  item.title = "Review OpenWorld proposals";
+  item.innerHTML = `<i class="fa-solid fa-inbox"></i><span>OpenWorld Inbox</span>`;
+  item.addEventListener("click", () => void openInbox(journal));
+  menu.appendChild(item);
+}
 class Journal {
   #store;
   #cap;
@@ -7410,7 +7701,17 @@ function init() {
   registerCommands(journal, queue);
   wireEvents(journal, queue);
   injectStyles();
-  log("OpenWorld Agent initialized (M1). Commands: /ow-status /ow-mode /ow-profile /ow-extract /ow-auto /ow-stop /ow-add /ow-journal /ow-dump /ow-debug");
+  const mountUi = () => {
+    try {
+      mountSettingsDrawer(journal, queue);
+      mountWandButton(journal);
+    } catch (e) {
+      error("UI mount failed", e);
+    }
+  };
+  mountUi();
+  onEvent("APP_READY", mountUi);
+  log("OpenWorld Agent initialized. Drawer in Extensions panel; inbox in the wand menu; /ow-status for diagnostics.");
 }
 globalThis.openworldOnDisable = async function openworldOnDisable() {
   try {

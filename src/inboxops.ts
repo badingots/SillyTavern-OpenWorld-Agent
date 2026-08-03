@@ -11,7 +11,7 @@ import { scheduleRosterUpdate } from './roster.js';
 import { getSettings } from './settings.js';
 import * as st from './st.js';
 import { bookNameFor } from './sandbox.js';
-import type { Ledger, Proposal, RegistryEntity } from './types.js';
+import type { Ledger, Proposal, ProposalPayload, RegistryEntity } from './types.js';
 
 /**
  * Inbox operations (§5 Stages 3–4). Every write follows §13.2 ordering:
@@ -63,10 +63,12 @@ async function captureExternalEdit(ledger: Ledger, entity: RegistryEntity, prefi
     journal.record('external_edit_captured', { entityId: entity.id, book, uid: entity.entryRef.uid });
 }
 
-export async function approveProposal(ledger: Ledger, pid: string, journal: Journal): Promise<OpResult> {
+export async function approveProposal(ledger: Ledger, pid: string, journal: Journal, decidedPayload?: ProposalPayload): Promise<OpResult> {
     if (getMode() !== 'on') return { ok: false, message: `blocked: mode is ${getMode()}` };
     const proposal = pendingProposal(ledger, pid);
     if (!proposal) return { ok: false, message: 'proposal not pending' };
+    // Edit-before-approve (UX pass): the user's edited payload is what folds (§5 Stage 4).
+    if (decidedPayload) proposal.decidedPayload = decidedPayload;
     const entity = ledger.registry[proposal.entityId];
     if (!entity) return { ok: false, message: 'entity missing from registry' };
 

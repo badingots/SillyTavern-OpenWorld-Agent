@@ -93,5 +93,19 @@ export async function runCandidacyPipeline(journal: Journal, opts: PipelineOptio
         manual: !!opts.manual,
     });
     if (!save.ok) return '⚠ candidacy ran but the ledger save failed (§13.3)';
+    notifyPending(ledger.worldId, result.pending.length, !!opts.manual);
     return `${result.pending.length} pending proposal(s) (${result.newEntityIds.length} new entities, ${result.withdrawnPids.length} withdrawn)`;
+}
+
+/**
+ * Passive indicator (UX pass): one toast when the auto pipeline GROWS a
+ * world's pending count — never on manual runs (their result is already
+ * printed) and never repeating for a count the user has been told about.
+ */
+const lastNotified = new Map<string, number>();
+function notifyPending(worldId: string, pending: number, manual: boolean): void {
+    const last = lastNotified.get(worldId) ?? 0;
+    lastNotified.set(worldId, pending);
+    if (manual || pending <= last) return;
+    st.toast('info', `OpenWorld: ${pending} proposal(s) waiting — wand menu → OpenWorld Inbox`);
 }

@@ -310,5 +310,29 @@ was the roster, external-edit capture, and stating [CORE] protection.)
       M5 compaction controls
 - [x] 128 tests green
 
+## UX pass (functionally complete, 2026-08-03)
+
+- [x] Settings drawer (settings-ui.ts) in the Extensions panel: profile
+      dropdown, every extraction/candidacy/backfill/compaction knob, general
+      settings, plus a per-chat section (mode select, world status, action
+      buttons Inbox/Extract/Backfill/Compact) that re-syncs on drawer open and
+      CHAT_CHANGED. Mounted idempotently at init + APP_READY
+- [x] Edit-before-approve: ✎ Edit on pending create/update cards swaps in a
+      form (name, keys, Role, chronicle); Save & approve writes decidedPayload
+      — verified live that the edited payload is what folds, keys included,
+      blurb synced
+- [x] One-click inbox in the wand menu; passive indicator: one toast when the
+      auto pipeline GROWS a world's pending count (never on manual runs, never
+      repeating a count already announced)
+- [x] Backfill progress pill (fixed bottom-right, "⏪ Backfill 32/70"),
+      updated by the fallback poll, removed on finish/cancel
+- [x] 128 tests green; drawer + wand + edit form verified in the browser;
+      all synthetic test data (incl. a roster line) fully cleaned up
+- [ ] Settings drawer edits apply immediately but have no validation beyond
+      Number.isFinite — nonsense values (lag 999) are the user's own foot-gun;
+      revisit if it bites
+- [ ] Pending-toast is per-session state — a reload re-announces the current
+      count once. Harmless; noted
+
 Deferred by design: inbox UI wireframe (sketch during M2), i18n, README.
 

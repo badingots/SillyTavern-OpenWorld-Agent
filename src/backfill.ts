@@ -1,4 +1,5 @@
 import { getMode } from './binding.js';
+import { hideProgressPill, showProgressPill } from './display.js';
 import { checkInclusion } from './inclusion.js';
 import type { Journal } from './journal.js';
 import { error as logError } from './logger.js';
@@ -92,7 +93,9 @@ export async function startBackfill(journal: Journal, queue: ExtractionQueue): P
     // belt-and-braces sweep for any path that empties the queue without an
     // onIdle (e.g. /ow-stop with nothing in flight).
     if (poll) clearInterval(poll);
+    showProgressPill(`⏪ Backfill 0/${startedWork}`);
     poll = setInterval(() => {
+        showProgressPill(`⏪ Backfill ${Math.max(0, startedWork - queue.size)}/${startedWork}`);
         if (queue.size === 0) void finishBackfill(journal).catch((e) => logError('backfill finalize failed', e));
     }, 2000);
     return `backfilling ${estimate.work.length} message(s)`;
@@ -103,6 +106,7 @@ export async function finishBackfill(journal: Journal): Promise<void> {
     if (!active) return;
     active = false;
     if (poll) { clearInterval(poll); poll = null; }
+    hideProgressPill();
 
     const settings = getSettings();
     const remaining = deriveWorkList(st.chat(), { ...settings.extraction, maxLookback: 0 }, Date.now()).work.length;
@@ -119,6 +123,7 @@ export function cancelBackfill(journal: Journal, reason: string): void {
     if (!active) return;
     active = false;
     if (poll) { clearInterval(poll); poll = null; }
+    hideProgressPill();
     journal.record('backfill_cancelled', { reason });
 }
 

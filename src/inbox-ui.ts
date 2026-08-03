@@ -3,7 +3,7 @@ import { approveProposal, blacklistEntity, loadCompactDiffs, rejectProposal, rev
 import type { Journal } from './journal.js';
 import { loadLedger } from './ledger.js';
 import * as st from './st.js';
-import type { Ledger, Proposal } from './types.js';
+import type { Ledger, Proposal, ProposalPayload } from './types.js';
 
 /**
  * The inbox (§5 Stage 3), M2 shape: an ST popup with two zones — needs
@@ -54,6 +54,7 @@ function proposalCard(ledger: Ledger, p: Proposal, zone: 'pending' | 'recent', d
                 ? `<button class="menu_button" data-ow="approve" data-pid="${p.pid}">${isCompact ? '⇣ Compact' : '✓ Apply revision'}</button>
                    <button class="menu_button" data-ow="reject" data-pid="${p.pid}">${isCompact ? '✗ Keep as is' : '✗ Discard'}</button>`
                 : `<button class="menu_button" data-ow="approve" data-pid="${p.pid}">✓ Approve</button>
+                   <button class="menu_button" data-ow="edit" data-pid="${p.pid}" title="Edit before approving">✎ Edit</button>
                    <button class="menu_button" data-ow="reject" data-pid="${p.pid}">✗ Reject</button>
                    <button class="menu_button" data-ow="blacklist" data-pid="${p.pid}" title="Never propose this entity again">🚫 Never</button>`
         : (p.status === 'approved' || p.status === 'auto-approved') && !isMerge
@@ -85,6 +86,44 @@ function render(ledger: Ledger, diffs: Map<string, string[]>): string {
     </div>`;
 }
 
+/** Edit-before-approve (UX pass): swap the card body for a small form. */
+function showEditForm(card: HTMLElement, p: Proposal): void {
+    if (card.querySelector('.ow-edit-form')) return;
+    const roleValue = p.payload.core['Role'] ?? '';
+    const form = document.createElement('div');
+    form.className = 'ow-edit-form';
+    form.innerHTML = `
+        <div style="display:grid; gap:4px; margin:6px 0; font-size:.9em">
+            <label>Name <input class="text_pole" data-owf="label" value="${esc(p.payload.label)}"></label>
+            <label>Keys (comma-separated) <input class="text_pole" data-owf="keys" value="${esc(p.payload.keys.join(', '))}"></label>
+            <label>Role <input class="text_pole" data-owf="role" value="${esc(roleValue)}"></label>
+            <label>Chronicle (one fact per line)
+                <textarea class="text_pole" data-owf="chronicle" rows="6">${esc(p.payload.chronicle.join('\n'))}</textarea>
+            </label>
+            <div style="display:flex; gap:6px">
+                <button class="menu_button" data-ow="editsave" data-pid="${p.pid}">✓ Save &amp; approve</button>
+                <button class="menu_button" data-ow="editcancel" data-pid="${p.pid}">Cancel</button>
+            </div>
+        </div>`;
+    card.appendChild(form);
+}
+
+/** Read the form back into a decidedPayload — untouched fields carry over. */
+function collectEditForm(card: HTMLElement, p: Proposal): ProposalPayload {
+    const get = (name: string): string => (card.querySelector(`[data-owf="${name}"]`) as HTMLInputElement | HTMLTextAreaElement)?.value ?? '';
+    const core = { ...p.payload.core };
+    const role = get('role').trim();
+    if (role) core['Role'] = role;
+    else delete core['Role'];
+    return {
+        ...p.payload,
+        label: get('label').trim() || p.payload.label,
+        keys: get('keys').split(',').map((k) => k.trim()).filter(Boolean).slice(0, 6),
+        core,
+        chronicle: get('chronicle').split('\n').map((l) => l.trim()).filter(Boolean),
+    };
+}
+
 export async function openInbox(journal: Journal): Promise<string> {
     const binding = getBinding();
     const ledger = binding?.worldId ? await loadLedger(binding.worldId) : null;
@@ -93,25 +132,46 @@ export async function openInbox(journal: Journal): Promise<string> {
     const container = document.createElement('div');
     container.innerHTML = render(ledger, await loadCompactDiffs(ledger));
 
+    let current: Ledger = ledger;
     container.addEventListener('click', (ev) => {
         const btn = (ev.target as HTMLElement).closest<HTMLElement>('[data-ow]');
         if (!btn) return;
         ev.preventDefault();
         const pid = btn.dataset.pid!;
         const action = btn.dataset.ow!;
+        const card = btn.closest<HTMLElement>('div[style*="border"]');
+
+        // Form toggles are local UI — no ledger op, no reload.
+        if (action === 'edit' || action === 'editcancel') {
+            const proposal = current.inbox.find((p) => p.pid === pid);
+            if (action === 'edit' && card && proposal) showEditForm(card, proposal);
+            if (action === 'editcancel') card?.querySelector('.ow-edit-form')?.remove();
+            return;
+        }
+
         btn.setAttribute('disabled', 'true');
         void (async () => {
             // Re-load per action so concurrent runs can't clobber (rev guards the rest).
             const fresh = binding?.worldId ? await loadLedger(binding.worldId) : null;
             if (!fresh) return;
-            const op = action === 'approve' ? approveProposal
-                : action === 'reject' ? rejectProposal
-                : action === 'blacklist' ? blacklistEntity
-                : revertProposal;
-            const result = await op(fresh, pid, journal);
+            let result;
+            if (action === 'editsave') {
+                const proposal = fresh.inbox.find((p) => p.pid === pid);
+                if (!proposal || !card) return;
+                result = await approveProposal(fresh, pid, journal, collectEditForm(card, proposal));
+            } else {
+                const op = action === 'approve' ? approveProposal
+                    : action === 'reject' ? rejectProposal
+                    : action === 'blacklist' ? blacklistEntity
+                    : revertProposal;
+                result = await op(fresh, pid, journal);
+            }
             st.toast(result.ok ? 'success' : 'error', result.message);
             const reloaded = binding?.worldId ? await loadLedger(binding.worldId) : null;
-            if (reloaded) container.innerHTML = render(reloaded, await loadCompactDiffs(reloaded));
+            if (reloaded) {
+                current = reloaded;
+                container.innerHTML = render(reloaded, await loadCompactDiffs(reloaded));
+            }
         })();
     });
 

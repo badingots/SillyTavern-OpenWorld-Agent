@@ -19,6 +19,10 @@ export function injectStyles(): void {
     style.textContent = `
 .${BADGE_CLASS} { font-size: calc(var(--mainFontSize, 1rem) * 0.72); opacity: 0.55; margin-top: 4px; font-style: italic; }
 .${BADGE_CLASS}.ow-error { opacity: 0.8; color: var(--warning, #e57373); font-style: normal; }
+#ow-progress-pill { position: fixed; bottom: 70px; right: 12px; z-index: 4000;
+  background: var(--SmartThemeBlurTintColor, rgba(30,30,30,.9)); color: var(--SmartThemeBodyColor, #ddd);
+  border: 1px solid var(--SmartThemeBorderColor, #555); border-radius: 14px; padding: 4px 12px;
+  font-size: .85em; opacity: .9; pointer-events: none; }
 `;
     document.head.appendChild(style);
 }
@@ -76,4 +80,19 @@ export function refreshMessage(index: number, message: StMessage): void {
 export function refreshAll(): void {
     const chat = st.chat();
     for (let i = 0; i < chat.length; i++) refreshMessage(i, chat[i]);
+}
+
+/** Small fixed pill for long-running work (backfill progress — UX pass). */
+export function showProgressPill(text: string): void {
+    let el = document.getElementById('ow-progress-pill');
+    if (!el) {
+        el = document.createElement('div');
+        el.id = 'ow-progress-pill';
+        document.body.appendChild(el);
+    }
+    el.textContent = text;
+}
+
+export function hideProgressPill(): void {
+    document.getElementById('ow-progress-pill')?.remove();
 }
